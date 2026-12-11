@@ -17,8 +17,8 @@ belong to different people.
 The source code is licensed under the [Apache License 2.0](LICENSE). See
 [NOTICE](NOTICE).
 
-## Trademarks
+## Name
 
-"HumanPulse" and "Human Pulse" are trademarks of BotaPetre and are not
-covered by the code license. Forks and modified versions must use a different
-name. See [TRADEMARKS.md](TRADEMARKS.md).
+BotaPetre claims the names "HumanPulse" and "Human Pulse" (not registered).
+The names are not covered by the code license. Forks and modified versions
+must use a different name. See [NAME-POLICY.md](NAME-POLICY.md).
