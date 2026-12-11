@@ -34,6 +34,7 @@ const TILT_TEXT: Record<Direction, { arrow: string; text: string }> = {
 
 interface RunLog {
   schema: string;
+  appVersion: string;
   sessionId: string;
   startedAt: string;
   timeOrigin: number;
@@ -138,6 +139,7 @@ function renderIntro() {
       <h1>HumanPulse demo</h1>
       <p class="muted">Tilt, tap the strawberry, put the phone on a table, feel the buzz. Every run saves a detailed log to your PC.</p>
       <button id="start" class="primary">Start</button>
+      <p class="muted small version">v${__APP_VERSION__}</p>
       <p class="muted small">Start with the phone in your hand. You'll need a table nearby for the last step.</p>
     </section>`;
   app.querySelector("#start")!.addEventListener("click", (e) => void start(e as MouseEvent), { once: true });
@@ -148,6 +150,7 @@ async function start(e: MouseEvent) {
   recorder = new Recorder();
   log = {
     schema: "human-pulse-demo/2",
+    appVersion: __APP_VERSION__,
     sessionId: crypto.randomUUID(),
     startedAt: new Date().toISOString(),
     timeOrigin: performance.timeOrigin,
@@ -420,11 +423,9 @@ async function runCheckThenBuzz(tapT: number, placed: "flat" | "skipped") {
       <p class="muted small" id="phase">${placed === "flat" ? "Leave it on the table…" : "Hold still…"}</p>
       <div id="details" class="details hidden">
         <dl class="stats" id="stats"></dl>
-        <p class="muted small" id="save-status">Saving log to your PC…</p>
-        <div class="row">
-          <button id="again" class="primary">Run again</button>
-          <button id="download" class="ghost">Download log</button>
-        </div>
+        <p class="muted small hidden" id="save-error"></p>
+        <button id="again" class="primary">Run again</button>
+        <p class="muted small version">v${__APP_VERSION__}</p>
       </div>
     </section>`;
   const drawnBy = await waitForCheckDrawn(app.querySelector(".check-mark")!);
@@ -492,7 +493,6 @@ function showDetails() {
   app.querySelector("#phase")!.textContent = "Demo only: nothing is scored yet.";
   app.querySelector("#details")!.classList.remove("hidden");
   app.querySelector("#again")!.addEventListener("click", (e) => void start(e as MouseEvent), { once: true });
-  app.querySelector("#download")!.addEventListener("click", download);
   void save();
 }
 
@@ -513,29 +513,16 @@ function finalLog(): RunLog {
   };
 }
 
-let finished: RunLog | null = null;
-
 async function save() {
-  finished = finalLog();
-  const status = app.querySelector<HTMLElement>("#save-status")!;
+  const error = app.querySelector<HTMLElement>("#save-error")!;
   try {
-    const res = await fetch("/api/log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(finished) });
+    const res = await fetch("/api/log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(finalLog()) });
     const body = (await res.json()) as { saved?: string; error?: string };
     if (!res.ok || !body.saved) throw new Error(body.error ?? `HTTP ${res.status}`);
-    status.textContent = `Saved to your PC: ${body.saved}`;
   } catch (err) {
-    status.textContent = `Couldn't save to PC (${String(err)}). Use Download log.`;
+    error.textContent = `Couldn't save the log to your PC (${String(err)}).`;
+    error.classList.remove("hidden");
   }
-}
-
-function download() {
-  if (!finished) return;
-  const blob = new Blob([JSON.stringify(finished)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `human-pulse-${finished.startedAt.replace(/[:.]/g, "-")}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 renderIntro();

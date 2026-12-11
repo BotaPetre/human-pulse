@@ -53,7 +53,9 @@ and vibration work without HTTPS. The dev server listens on your PC's
 
 Start each run with the phone in your hand, put it on a table when asked, and
 run the test about 10 times. Each run prints `[human-pulse] saved logs/<file>.json` in the terminal.
-If saving fails, use **Download log** on the phone.
+If saving fails, the phone shows an error; check the terminal running Vite.
+The version (e.g. `v0.0.2`) shows on the start and result screens and is saved
+in each log as `appVersion`.
 
 To debug, open `chrome://inspect` in Chrome on your PC to see the phone's
 console.

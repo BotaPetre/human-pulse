@@ -47,6 +47,7 @@ h2 { font-size: 1.4rem; font-weight: 600; }
 .logo { font-size: 72px; }
 .arrow { font-size: 96px; line-height: 1; }
 .big { font-size: 1.7rem; }
+.version { opacity: 0.6; }
 .settle { position: relative; width: 128px; height: 128px; display: grid; place-items: center; }
 .settle-ring { position: absolute; inset: 0; transform: rotate(-90deg); }
 .settle-ring circle { fill: none; stroke-width: 3; }

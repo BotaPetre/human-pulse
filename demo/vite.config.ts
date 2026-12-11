@@ -1,9 +1,10 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { defineConfig, type Plugin } from "vite";
 
 const LOG_DIR = join(import.meta.dirname, "logs");
+const VERSION = (JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")) as { version: string }).version;
 const MAX_BYTES = 50 * 1024 * 1024;
 
 function saveLogsToDisk(): Plugin {
@@ -52,5 +53,6 @@ function saveLogsToDisk(): Plugin {
 
 export default defineConfig({
   plugins: [saveLogsToDisk()],
+  define: { __APP_VERSION__: JSON.stringify(VERSION) },
   server: { port: 5173, strictPort: true },
 });
