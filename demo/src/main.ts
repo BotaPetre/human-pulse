@@ -1,12 +1,17 @@
 import "./style.css";
 import { Recorder, activation, rateStats, type OrientationSample } from "./recorder";
-
-type Direction = "left" | "right" | "forward" | "back";
+import { buzzFeatures, relativeRotation, sampleMatrix, tiltComponents, tiltFeatures, tremorFeatures, type Direction } from "./analysis";
 
 const TILT_THRESHOLD_DEG = 20;
 const TILT_HOLD_MS = 250;
 const POST_BUZZ_RECORD_MS = 1200;
 const NO_SENSOR_SKIP_MS = 3000;
+const SETTLE_MIN_MS = 300;
+const SETTLE_MAX_MS = 1200;
+const SETTLE_WINDOW_MS = 200;
+const SETTLE_MAX_DEG = 2;
+const TAP_JOLT_MS = 300;
+const CHECK_DRAW_FALLBACK_MS = 1200;
 
 const app = document.querySelector<HTMLElement>("#app")!;
 const rand = (min: number, max: number) => min + Math.random() * (max - min);
@@ -35,6 +40,7 @@ interface RunLog {
   vibration?: Record<string, unknown>;
   result?: Record<string, unknown>;
   summary?: Record<string, unknown>;
+  features?: Record<string, unknown>;
   recorder?: unknown;
 }
 
@@ -135,7 +141,7 @@ async function start(e: MouseEvent) {
   recorder?.stop();
   recorder = new Recorder();
   log = {
-    schema: "human-pulse-demo/1",
+    schema: "human-pulse-demo/2",
     sessionId: crypto.randomUUID(),
     startedAt: new Date().toISOString(),
     timeOrigin: performance.timeOrigin,
@@ -150,6 +156,7 @@ async function start(e: MouseEvent) {
   runTilt();
 }
 
+
 function runTilt() {
   const direction = pick<Direction>(["left", "right", "forward", "back"]);
   step("tilt", { direction });
@@ -160,14 +167,15 @@ function runTilt() {
       <div class="arrow">${arrow}</div>
       <h2>${text}</h2>
       <div class="meter"><div class="fill" id="fill"></div></div>
-      <p class="muted small" id="tilt-status">Waiting for tilt sensor…</p>
+      <p class="muted small" id="tilt-status">Hold steady…</p>
       <button id="skip" class="ghost hidden">No tilt sensor found. Skip</button>
     </section>`;
   const fill = app.querySelector<HTMLElement>("#fill")!;
   const status = app.querySelector<HTMLElement>("#tilt-status")!;
   const skip = app.querySelector<HTMLButtonElement>("#skip")!;
   const startedAt = now();
-  let baseline: { beta: number; gamma: number } | null = null;
+  const settling: { t: number; mat: number[] }[] = [];
+  let baseline: { t: number; settled: boolean; sample: OrientationSample; mat: number[] } | null = null;
   let aboveSince: number | null = null;
   let peak = 0;
   let done = false;
@@ -182,7 +190,8 @@ function runTilt() {
       thresholdDeg: TILT_THRESHOLD_DEG,
       holdMs: TILT_HOLD_MS,
       outcome,
-      baseline,
+      method: "relative rotation in device frame from deviceorientation matrix",
+      baseline: baseline ? { t: baseline.t, settled: baseline.settled, settleMs: Number((baseline.t - startedAt).toFixed(1)), sample: baseline.sample } : null,
       peakProgressDeg: Number(peak.toFixed(2)),
       reachedSample: sample ?? null,
       durationMs: Number((now() - startedAt).toFixed(1)),
@@ -197,15 +206,21 @@ function runTilt() {
   skip.addEventListener("click", () => finish("skipped"), { once: true });
 
   recorder.onOrientation = (s) => {
-    if (s.beta == null || s.gamma == null) return;
+    const mat = sampleMatrix(s);
+    if (!mat) return;
     if (!baseline) {
-      baseline = { beta: s.beta, gamma: s.gamma };
-      status.textContent = "Keep going…";
+      settling.push({ t: s.t, mat });
+      const elapsed = s.t - startedAt;
+      const recent = settling.filter((p) => p.t >= s.t - SETTLE_WINDOW_MS);
+      const spread = Math.max(...recent.map((p) => Math.hypot(...relativeRotation(p.mat, mat))));
+      const settled = elapsed >= SETTLE_MIN_MS && recent[0].t <= s.t - SETTLE_WINDOW_MS * 0.8 && spread <= SETTLE_MAX_DEG;
+      if (settled || elapsed >= SETTLE_MAX_MS) {
+        baseline = { t: s.t, settled, sample: s, mat };
+        status.textContent = "Go!";
+      }
       return;
     }
-    const dBeta = s.beta - baseline.beta;
-    const dGamma = s.gamma - baseline.gamma;
-    const progress = { left: -dGamma, right: dGamma, forward: -dBeta, back: dBeta }[direction];
+    const progress = tiltComponents(relativeRotation(baseline.mat, mat), direction).main;
     peak = Math.max(peak, progress);
     fill.style.width = `${Math.max(0, Math.min(1, progress / TILT_THRESHOLD_DEG)) * 100}%`;
     if (progress >= TILT_THRESHOLD_DEG) {
@@ -218,11 +233,11 @@ function runTilt() {
 }
 
 function randomPattern(): number[] {
-  const pulses = randInt(3, 5);
+  const pulses = randInt(2, 4);
   const pattern: number[] = [];
   for (let i = 0; i < pulses; i++) {
-    pattern.push(randInt(60, 220));
-    if (i < pulses - 1) pattern.push(randInt(60, 180));
+    pattern.push(randInt(150, 400));
+    if (i < pulses - 1) pattern.push(randInt(120, 300));
   }
   return pattern;
 }
@@ -259,99 +274,46 @@ function runTap() {
   berry.addEventListener("pointerup", (e) => {
     if (downOnBerry !== e.pointerId) return;
     if (triggered) {
-      log.tap!.extraTapsAfterBuzz = ((log.tap!.extraTapsAfterBuzz as number) ?? 0) + 1;
+      log.tap!.extraTaps = ((log.tap!.extraTaps as number) ?? 0) + 1;
       return;
     }
     triggered = true;
     document.removeEventListener("pointerdown", onMiss);
     const rect = berry.getBoundingClientRect();
-    const activationAtTap = activation();
-    const pattern = randomPattern();
-    const calledAt = now();
-    const accepted = typeof navigator.vibrate === "function" ? navigator.vibrate(pattern) : null;
+    const tapT = now();
     log.tap = {
+      t: tapT,
       positionPct: { x: Number(xPct.toFixed(2)), y: Number(yPct.toFixed(2)) },
       rect: { x: rect.x, y: rect.y, w: rect.width, h: rect.height },
       tapPoint: { x: e.clientX, y: e.clientY },
       offsetFromCenter: { x: Number((e.clientX - (rect.x + rect.width / 2)).toFixed(2)), y: Number((e.clientY - (rect.y + rect.height / 2)).toFixed(2)) },
-      reactionMs: Number((calledAt - shownAt).toFixed(1)),
+      reactionMs: Number((tapT - shownAt).toFixed(1)),
       misses,
       isTrusted: e.isTrusted,
       pointerType: e.pointerType,
-      activation: activationAtTap,
+      activation: activation(),
     };
-    log.vibration = { pattern, calledAt, accepted, activationAtCall: activationAtTap };
-    void runBuzz(berry, pattern, calledAt);
+    void runCheckThenBuzz(tapT);
   });
 }
 
-async function runBuzz(berry: HTMLElement, pattern: number[], calledAt: number) {
-  step("buzz");
-  berry.classList.add("pulse");
-  const total = pattern.reduce((a, b) => a + b, 0);
-  await sleep(total + POST_BUZZ_RECORD_MS);
-  log.vibration!.recordUntil = now();
-  log.vibration!.patternMs = total;
-  log.summary = summarize(pattern, calledAt);
-  showVerified();
-}
-
-function summarize(pattern: number[], calledAt: number) {
-  const motion = recorder.motion;
-  const sensors = Object.fromEntries(
-    Object.entries(recorder.genericSensors).map(([k, v]) => [k, { error: v.error ?? null, ...rateStats(v.samples.map((s) => s.t)) }]),
-  );
-  const segments: { on: boolean; start: number; end: number }[] = [];
-  let t = calledAt;
-  pattern.forEach((ms, i) => {
-    segments.push({ on: i % 2 === 0, start: t, end: t + ms });
-    t += ms;
+function waitForCheckDrawn(mark: Element): Promise<"animationend" | "timeout"> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve("timeout"), CHECK_DRAW_FALLBACK_MS);
+    mark.addEventListener(
+      "animationend",
+      () => {
+        clearTimeout(timer);
+        resolve("animationend");
+      },
+      { once: true },
+    );
   });
-  const after = { on: false, start: t, end: t + POST_BUZZ_RECORD_MS };
-  const before = { on: false, start: calledAt - 1000, end: calledAt };
-  const mag = (s: (typeof motion)[number]) => {
-    const a = s.acc;
-    if (a && a.x != null && a.y != null && a.z != null) return Math.hypot(a.x, a.y, a.z);
-    return null;
-  };
-  const rms = (start: number, end: number) => {
-    const vals = motion.filter((s) => s.t >= start && s.t < end).map(mag).filter((v): v is number => v != null);
-    if (!vals.length) return { n: 0, rms: null as number | null };
-    return { n: vals.length, rms: Number(Math.sqrt(vals.reduce((a, v) => a + v * v, 0) / vals.length).toFixed(4)) };
-  };
-  const span = (segs: typeof segments) => {
-    let n = 0;
-    let sq = 0;
-    for (const s of segs) {
-      const r = rms(s.start, s.end);
-      if (r.rms != null) {
-        n += r.n;
-        sq += r.rms * r.rms * r.n;
-      }
-    }
-    return n ? { n, rms: Number(Math.sqrt(sq / n).toFixed(4)) } : { n: 0, rms: null };
-  };
-  const on = span(segments.filter((s) => s.on));
-  const off = span(segments.filter((s) => !s.on));
-  const baseline = rms(before.start, before.end);
-  const tail = rms(after.start, after.end);
-  return {
-    deviceMotion: rateStats(motion.map((s) => s.t)),
-    reportedIntervalMs: motion[0]?.interval ?? null,
-    deviceOrientation: rateStats(recorder.orientation.map((s) => s.t)),
-    genericSensors: sensors,
-    linearAccRms: { before: baseline, vibrationOn: on, vibrationOffGaps: off, after: tail },
-    onToBeforeRatio: on.rms != null && baseline.rms ? Number((on.rms / baseline.rms).toFixed(2)) : null,
-    segments,
-  };
 }
 
-function showVerified() {
-  step("verified");
+async function runCheckThenBuzz(tapT: number) {
+  step("check");
   log.result = { outcome: "verified", note: "Demo only: data is recorded, nothing is scored yet." };
-  const s = log.summary as ReturnType<typeof summarize>;
-  const hz = s.deviceMotion.meanHz != null ? `${s.deviceMotion.meanHz} Hz` : "no data";
-  const ratio = s.onToBeforeRatio != null ? `${s.onToBeforeRatio}×` : "n/a";
   app.innerHTML = `
     <section class="screen center">
       <svg class="check" viewBox="0 0 52 52" aria-hidden="true">
@@ -359,17 +321,77 @@ function showVerified() {
         <path class="check-mark" d="M14 27 L22.5 35.5 L39 17" />
       </svg>
       <h1 class="verified">Verified</h1>
-      <p class="muted small">Demo only: nothing is scored yet.</p>
-      <dl class="stats">
-        <dt>Motion sample rate</dt><dd>${hz}</dd>
-        <dt>Buzz vs still</dt><dd>${ratio}</dd>
-      </dl>
-      <p class="muted small" id="save-status">Saving log to your PC…</p>
-      <div class="row">
-        <button id="again" class="primary">Run again</button>
-        <button id="download" class="ghost">Download log</button>
+      <p class="muted small" id="phase">Hold still…</p>
+      <div id="details" class="details hidden">
+        <dl class="stats" id="stats"></dl>
+        <p class="muted small" id="save-status">Saving log to your PC…</p>
+        <div class="row">
+          <button id="again" class="primary">Run again</button>
+          <button id="download" class="ghost">Download log</button>
+        </div>
       </div>
     </section>`;
+  const drawnBy = await waitForCheckDrawn(app.querySelector(".check-mark")!);
+
+  step("buzz");
+  const pattern = randomPattern();
+  const activationAtCall = activation();
+  const calledAt = now();
+  const accepted = typeof navigator.vibrate === "function" ? navigator.vibrate(pattern) : null;
+  const total = pattern.reduce((a, b) => a + b, 0);
+  log.vibration = { pattern, patternMs: total, calledAt, accepted, activationAtCall, tapToBuzzMs: Number((calledAt - tapT).toFixed(1)), checkDrawnBy: drawnBy };
+  await sleep(total + POST_BUZZ_RECORD_MS);
+  log.vibration.recordUntil = now();
+
+  step("done");
+  const stillStart = tapT + TAP_JOLT_MS;
+  log.summary = summarize();
+  log.features = {
+    tilt:
+      log.tilt?.outcome === "reached" && (log.tilt.baseline as { t: number } | null)
+        ? tiltFeatures({
+            orientation: recorder.orientation,
+            motion: recorder.motion,
+            baseline: sampleMatrix((log.tilt.baseline as { sample: OrientationSample }).sample)!,
+            baselineT: (log.tilt.baseline as { t: number }).t,
+            reachT: (log.tilt.reachedSample as OrientationSample).t,
+            direction: log.tilt.direction as Direction,
+            thresholdDeg: TILT_THRESHOLD_DEG,
+          })
+        : null,
+    buzz: buzzFeatures(recorder.motion, pattern, calledAt, stillStart, POST_BUZZ_RECORD_MS),
+    tremor: {
+      still: tremorFeatures(recorder.motion, stillStart, calledAt),
+      afterBuzz: tremorFeatures(recorder.motion, calledAt + total + 200, calledAt + total + POST_BUZZ_RECORD_MS),
+    },
+  };
+  showDetails();
+}
+
+function summarize() {
+  const sensors = Object.fromEntries(
+    Object.entries(recorder.genericSensors).map(([k, v]) => [k, { error: v.error ?? null, ...rateStats(v.samples.map((s) => s.t)) }]),
+  );
+  return {
+    deviceMotion: rateStats(recorder.motion.map((s) => s.t)),
+    reportedIntervalMs: recorder.motion[0]?.interval ?? null,
+    deviceOrientation: rateStats(recorder.orientation.map((s) => s.t)),
+    genericSensors: sensors,
+  };
+}
+
+function showDetails() {
+  const s = log.summary as ReturnType<typeof summarize>;
+  const f = log.features as { tilt: ReturnType<typeof tiltFeatures> | null; buzz: ReturnType<typeof buzzFeatures> };
+  const tilt = f.tilt && "reachMs" in f.tilt ? f.tilt : null;
+  const fmt = (v: number | null | undefined, unit: string) => (v == null ? "n/a" : `${v}${unit}`);
+  app.querySelector("#stats")!.innerHTML = `
+    <dt>Motion sample rate</dt><dd>${fmt(s.deviceMotion.meanHz, " Hz")}</dd>
+    <dt>Buzz vs still</dt><dd>${fmt(f.buzz.onToStill, "×")}</dd>
+    <dt>Tilt overshoot</dt><dd>${fmt(tilt?.overshootDeg, "°")}</dd>
+    <dt>Tilt side drift</dt><dd>${fmt(tilt?.offAxisMaxDeg, "°")}</dd>`;
+  app.querySelector("#phase")!.textContent = "Demo only: nothing is scored yet.";
+  app.querySelector("#details")!.classList.remove("hidden");
   app.querySelector("#again")!.addEventListener("click", (e) => void start(e as MouseEvent), { once: true });
   app.querySelector("#download")!.addEventListener("click", download);
   void save();

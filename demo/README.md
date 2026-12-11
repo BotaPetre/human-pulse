@@ -2,12 +2,14 @@
 
 A single browser page that runs one test and records everything:
 
-1. **Tilt** the phone in a random direction.
+1. **Tilt** the phone in a random direction. Hold steady for a moment first,
+   so the starting position is recorded once your hand has settled.
 2. **Tap the strawberry** at a random spot on the screen.
-3. The tap triggers a **random vibration pattern**, which doubles as haptic
-   feedback, while the accelerometer records the phone's response.
-4. A check mark and **"Verified"** appear. Nothing is scored yet; this run only
-   collects data.
+3. A check mark draws and **"Verified"** appears. Keep holding the phone still:
+   this period is the "still" baseline.
+4. Once the check mark finishes drawing, a **random vibration pattern** plays,
+   which doubles as haptic feedback, while the accelerometer records the
+   phone's response. Nothing is scored yet; this run only collects data.
 
 Each run saves a detailed JSON log to `demo/logs/` on your PC, sent over the
 USB connection. Nothing leaves your machine, and nothing is hosted publicly.
@@ -65,8 +67,15 @@ console.
   pointer and touch event (including `isTrusted`, pressure, contact size and
   touch force), Generic Sensor API readings where available, and page events
   such as blur and visibility changes.
-- **Summary:** sample rates, plus acceleration levels before, during and after
-  the buzz.
+- **Summary:** sample rates for every sensor stream.
+- **Features:** computed per run, for analysis:
+  - **Tilt:** reaction time, peak speed, number of speed peaks, wobble
+    (reversals), overshoot, drift on the other axis, twist, tilting the wrong
+    way first, and how well the orientation agrees with the gyroscope.
+  - **Buzz:** shaking during the still period, motor-on, motor-off and after
+    the buzz, and how well it matches the vibration pattern.
+  - **Tremor:** gyroscope shake and the share of 7–13 Hz hand tremor while
+    holding still and after the buzz.
 
 Logs contain no camera, microphone, location or contact data. They do contain
 your phone model and browser details, so only share them with people you
