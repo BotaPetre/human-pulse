@@ -305,7 +305,7 @@ class MainActivity : Activity(), SensorEventListener {
     logEvent("placed")
     root.removeAllViews()
     val layout = column()
-    layout.addView(text("Buzzing…", 28f))
+    layout.addView(text("Please wait...", 28f))
     layout.addView(muted("Keep the phone on the table for a moment."))
     root.addView(layout)
 
