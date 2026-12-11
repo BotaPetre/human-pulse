@@ -164,10 +164,10 @@ function runTilt() {
   app.innerHTML = `
     <section class="screen center">
       <div class="step-label">Step 1 of 2</div>
-      <div class="arrow">${arrow}</div>
-      <h2>${text}</h2>
-      <div class="meter"><div class="fill" id="fill"></div></div>
-      <p class="muted small" id="tilt-status">Hold steady…</p>
+      <div class="arrow" id="arrow">✋</div>
+      <h2 id="tilt-text">Hold your phone steady…</h2>
+      <div class="meter hidden" id="meter"><div class="fill" id="fill"></div></div>
+      <p class="muted small" id="tilt-status">Waiting for the phone to settle</p>
       <button id="skip" class="ghost hidden">No tilt sensor found. Skip</button>
     </section>`;
   const fill = app.querySelector<HTMLElement>("#fill")!;
@@ -216,6 +216,9 @@ function runTilt() {
       const settled = elapsed >= SETTLE_MIN_MS && recent[0].t <= s.t - SETTLE_WINDOW_MS * 0.8 && spread <= SETTLE_MAX_DEG;
       if (settled || elapsed >= SETTLE_MAX_MS) {
         baseline = { t: s.t, settled, sample: s, mat };
+        app.querySelector("#arrow")!.textContent = arrow;
+        app.querySelector("#tilt-text")!.textContent = text;
+        app.querySelector("#meter")!.classList.remove("hidden");
         status.textContent = "Go!";
       }
       return;
@@ -233,13 +236,7 @@ function runTilt() {
 }
 
 function randomPattern(): number[] {
-  const pulses = randInt(2, 4);
-  const pattern: number[] = [];
-  for (let i = 0; i < pulses; i++) {
-    pattern.push(randInt(150, 400));
-    if (i < pulses - 1) pattern.push(randInt(120, 300));
-  }
-  return pattern;
+  return [randInt(400, 600), randInt(250, 400), randInt(400, 600)];
 }
 
 function runTap() {

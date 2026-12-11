@@ -2,12 +2,13 @@
 
 A single browser page that runs one test and records everything:
 
-1. **Tilt** the phone in a random direction. Hold steady for a moment first,
-   so the starting position is recorded once your hand has settled.
+1. **Tilt** the phone in a random direction. The arrow appears only once the
+   phone is held steady, so the starting position is recorded first.
 2. **Tap the strawberry** at a random spot on the screen.
 3. A check mark draws and **"Verified"** appears. Keep holding the phone still:
    this period is the "still" baseline.
-4. Once the check mark finishes drawing, a **random vibration pattern** plays,
+4. Once the check mark finishes drawing, a **random vibration pattern** plays
+   (two pulses of 0.4–0.6 s with a 0.25–0.4 s gap),
    which doubles as haptic feedback, while the accelerometer records the
    phone's response. Nothing is scored yet; this run only collects data.
 
