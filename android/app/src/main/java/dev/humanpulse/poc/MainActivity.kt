@@ -1,0 +1,548 @@
+package dev.humanpulse.poc
+
+import android.app.Activity
+import android.graphics.Color
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import android.view.Gravity
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.acos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+private const val SERVER_URL = "http://127.0.0.1:8787"
+private const val TILT_THRESHOLD_DEG = 20.0
+private const val TILT_HOLD_MS = 250L
+private const val PLACE_FLAT_MAX_DEG = 10.0
+private const val PLACE_STILL_GYRO_DEG_S = 3.0
+private const val PLACE_STILL_ACC_DELTA = 0.3
+private const val PLACE_HOLD_MS = 700L
+private const val POST_BUZZ_RECORD_MS = 1200L
+
+data class PreparedAttestation(
+  val challengeId: String,
+  val keyAlias: String,
+  val attestationResponse: JSONObject,
+)
+
+class MainActivity : Activity(), SensorEventListener {
+  private enum class RunState { INTRO, TILT, TAP, PLACE, FINISHING, DONE }
+
+  private lateinit var root: FrameLayout
+  private lateinit var sensors: SensorManager
+  private val io: ExecutorService = Executors.newSingleThreadExecutor()
+  private var prepareFuture: Future<PreparedAttestation>? = null
+
+  @Volatile private var state = RunState.INTRO
+  @Volatile private var recording = false
+  private val samples = Collections.synchronizedList(mutableListOf<String>())
+  private val events = Collections.synchronizedList(mutableListOf<String>())
+
+  private var runStartNs = 0L
+  private var runStartWallMs = 0L
+  private var sessionId = ""
+  private var direction = "right"
+  private var rotationSensor: Sensor? = null
+  private var baselineRot: FloatArray? = null
+  private var tiltAboveSinceNs: Long? = null
+  private var tiltPeakDeg = 0.0
+  private var tiltProgress: ProgressBar? = null
+  private var placeProgress: ProgressBar? = null
+  private var latestFlatDeg: Double? = null
+  private var latestGyroDegS: Double? = null
+  private var latestAccDelta: Double? = null
+  private var prevAccel: FloatArray? = null
+  private var stillSinceNs: Long? = null
+  private var tapAtNs = 0L
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    sensors = getSystemService(SENSOR_SERVICE) as SensorManager
+    root = FrameLayout(this)
+    root.setBackgroundColor(Color.rgb(17, 19, 24))
+    setContentView(root)
+    showIntro()
+  }
+
+  override fun onDestroy() {
+    sensors.unregisterListener(this)
+    io.shutdownNow()
+    super.onDestroy()
+  }
+
+  private fun column(): LinearLayout = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+    gravity = Gravity.CENTER
+    setPadding(48, 48, 48, 48)
+    layoutParams = FrameLayout.LayoutParams(
+      FrameLayout.LayoutParams.MATCH_PARENT,
+      FrameLayout.LayoutParams.MATCH_PARENT,
+    )
+  }
+
+  private fun text(value: String, size: Float, color: Int = Color.WHITE): TextView = TextView(this).apply {
+    text = value
+    textSize = size
+    setTextColor(color)
+    gravity = Gravity.CENTER
+    setPadding(0, 12, 0, 12)
+  }
+
+  private fun muted(value: String, size: Float = 16f) = text(value, size, Color.rgb(154, 160, 170))
+
+  private fun button(value: String, onClick: () -> Unit): Button = Button(this).apply {
+    text = value
+    textSize = 18f
+    setOnClickListener { onClick() }
+  }
+
+  private fun showIntro() {
+    state = RunState.INTRO
+    root.removeAllViews()
+    val layout = column()
+    layout.addView(text("🍓", 64f))
+    layout.addView(text("HumanPulse attestation POC", 24f))
+    layout.addView(muted("Tilt, tap, put the phone flat. Attestation starts in the background when you press Start."))
+    layout.addView(button("Start") { startRun() })
+    layout.addView(muted("Local verifier: $SERVER_URL", 12f))
+    root.addView(layout)
+  }
+
+  private fun startRun() {
+    samples.clear()
+    events.clear()
+    baselineRot = null
+    tiltAboveSinceNs = null
+    tiltPeakDeg = 0.0
+    latestFlatDeg = null
+    latestGyroDegS = null
+    latestAccDelta = null
+    prevAccel = null
+    stillSinceNs = null
+    sessionId = UUID.randomUUID().toString()
+    runStartNs = System.nanoTime()
+    runStartWallMs = System.currentTimeMillis()
+    recording = true
+    logEvent("start")
+    registerSensors()
+
+    prepareFuture = io.submit(Callable { prepareAttestation() })
+    showTilt()
+  }
+
+  private fun registerSensors() {
+    rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+      ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    rotationSensor?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+    sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let {
+      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+    }
+    sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let {
+      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+    }
+    sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+    }
+    sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)?.let {
+      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+    }
+  }
+
+  private fun showTilt() {
+    state = RunState.TILT
+    direction = listOf("left", "right", "forward", "back").random()
+    val (arrow, instruction) = when (direction) {
+      "left" -> "⬅️" to "Tilt your phone to the left"
+      "right" -> "➡️" to "Tilt your phone to the right"
+      "forward" -> "⬆️" to "Tilt the top of your phone away from you"
+      else -> "⬇️" to "Tilt the top of your phone toward you"
+    }
+    root.removeAllViews()
+    val layout = column()
+    layout.addView(muted("Step 1 of 3", 13f))
+    layout.addView(text(arrow, 80f))
+    layout.addView(text(instruction, 22f))
+    val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+      max = 100
+      progress = 0
+    }
+    tiltProgress = progress
+    layout.addView(progress)
+    layout.addView(button("No tilt sensor / skip") { finishTilt(skipped = true) })
+    root.addView(layout)
+  }
+
+  private fun finishTilt(skipped: Boolean = false) {
+    if (state != RunState.TILT) return
+    logEvent(if (skipped) "tilt-skipped" else "tilt-reached")
+    vibrate(longArrayOf(30))
+    showTap()
+  }
+
+  private fun showTap() {
+    state = RunState.TAP
+    root.removeAllViews()
+    val frame = FrameLayout(this)
+    val header = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER_HORIZONTAL
+      setPadding(48, 80, 48, 0)
+      addView(muted("Step 2 of 3", 13f))
+      addView(text("Tap the strawberry", 24f))
+    }
+    frame.addView(header)
+    val berry = Button(this).apply {
+      text = "🍓"
+      textSize = 56f
+      setBackgroundColor(Color.TRANSPARENT)
+      setOnClickListener {
+        if (state == RunState.TAP) {
+          tapAtNs = System.nanoTime()
+          logEvent("tap")
+          showPlace()
+        }
+      }
+    }
+    frame.addView(berry)
+    frame.post {
+      val marginX = (frame.width * 0.12).toInt()
+      val marginTop = (frame.height * 0.28).toInt()
+      val marginBottom = (frame.height * 0.10).toInt()
+      val maxX = max(0, frame.width - berry.width - marginX)
+      val maxY = max(0, frame.height - berry.height - marginBottom)
+      berry.x = Random.nextInt(marginX, max(marginX + 1, maxX)).toFloat()
+      berry.y = Random.nextInt(marginTop, max(marginTop + 1, maxY)).toFloat()
+    }
+    root.addView(frame)
+  }
+
+  private fun showPlace() {
+    state = RunState.PLACE
+    root.removeAllViews()
+    val layout = column()
+    layout.addView(muted("Step 3 of 3", 13f))
+    layout.addView(text("📱", 80f))
+    layout.addView(text("Put your phone flat on a table", 22f))
+    val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+      max = 100
+      progress = 0
+    }
+    placeProgress = progress
+    layout.addView(progress)
+    layout.addView(muted("Leave it there until it buzzes"))
+    root.addView(layout)
+  }
+
+  private fun finishPlace() {
+    if (state != RunState.PLACE) return
+    state = RunState.FINISHING
+    logEvent("placed")
+    root.removeAllViews()
+    val layout = column()
+    layout.addView(text("Buzzing…", 28f))
+    layout.addView(muted("Keep the phone on the table for a moment."))
+    root.addView(layout)
+
+    val pattern = longArrayOf(Random.nextLong(400, 600), Random.nextLong(250, 400), Random.nextLong(400, 600))
+    logEvent("buzz")
+    vibrate(pattern)
+    io.execute {
+      Thread.sleep(pattern.sum() + POST_BUZZ_RECORD_MS)
+      finishAndSubmit(pattern)
+    }
+  }
+
+  private fun finishAndSubmit(pattern: LongArray) {
+    recording = false
+    sensors.unregisterListener(this)
+    try {
+      val prepared = prepareFuture?.get(20, TimeUnit.SECONDS)
+        ?: throw IOException("attestation preparation did not start")
+      val payload = buildPayload(prepared, pattern)
+      val payloadString = payload.toString()
+      val payloadBytes = payloadString.toByteArray(Charsets.UTF_8)
+      val digest = MessageDigest.getInstance("SHA-256").digest(payloadBytes)
+      val signature = signPayload(prepared.keyAlias, payloadBytes)
+      val request = JSONObject()
+        .put("challengeId", prepared.challengeId)
+        .put("payloadJson", payloadString)
+        .put("payloadSha256", hex(digest))
+        .put("signatureBase64", Base64.encodeToString(signature, Base64.NO_WRAP))
+      val response = postJson("/api/run", request)
+      deleteKey(prepared.keyAlias)
+      logEvent("submitted")
+      runOnUiThread { showDone(true, response.toString(2)) }
+    } catch (e: Exception) {
+      runOnUiThread { showDone(false, e.toString()) }
+    }
+  }
+
+  private fun buildPayload(prepared: PreparedAttestation, pattern: LongArray): JSONObject {
+    val sampleJson = if (samples.isEmpty()) JSONArray() else JSONArray(samples.joinToString(",", "[", "]"))
+    val eventJson = if (events.isEmpty()) JSONArray() else JSONArray(events.joinToString(",", "[", "]"))
+    return JSONObject()
+      .put("schema", "human-pulse-android-poc/1")
+      .put("sessionId", sessionId)
+      .put("startedAtMs", runStartWallMs)
+      .put("challengeId", prepared.challengeId)
+      .put("device", JSONObject()
+        .put("manufacturer", Build.MANUFACTURER)
+        .put("model", Build.MODEL)
+        .put("device", Build.DEVICE)
+        .put("sdk", Build.VERSION.SDK_INT)
+        .put("securityPatch", Build.VERSION.SECURITY_PATCH))
+      .put("events", eventJson)
+      .put("run", JSONObject()
+        .put("tiltDirection", direction)
+        .put("tiltPeakDeg", tiltPeakDeg)
+        .put("buzzPatternMs", JSONArray(pattern.toList())))
+      .put("sensorSamples", sampleJson)
+      .put("attestationResponse", prepared.attestationResponse)
+  }
+
+  private fun prepareAttestation(): PreparedAttestation {
+    val challengeResponse = postJson("/api/challenge", JSONObject())
+    val challengeId = challengeResponse.getString("challengeId")
+    val challenge = Base64.decode(challengeResponse.getString("challengeBase64"), Base64.NO_WRAP)
+    val alias = "hp_" + UUID.randomUUID().toString().replace("-", "")
+
+    val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    val existing = Collections.list(keyStore.aliases())
+    for (old in existing) {
+      if (old.startsWith("hp_")) keyStore.deleteEntry(old)
+    }
+
+    val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+    generator.initialize(
+      KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+        .setDigests(KeyProperties.DIGEST_SHA256)
+        .setAttestationChallenge(challenge)
+        .build()
+    )
+    generator.generateKeyPair()
+
+    val chain = JSONArray()
+    keyStore.getCertificateChain(alias).forEach { cert ->
+      chain.put(Base64.encodeToString(cert.encoded, Base64.NO_WRAP))
+    }
+    val attestationResponse = postJson("/api/attestation", JSONObject()
+      .put("challengeId", challengeId)
+      .put("certificateChain", chain))
+    return PreparedAttestation(challengeId, alias, attestationResponse)
+  }
+
+  private fun signPayload(alias: String, bytes: ByteArray): ByteArray {
+    val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    val privateKey = keyStore.getKey(alias, null)
+    return Signature.getInstance("SHA256withECDSA").run {
+      initSign(privateKey as java.security.PrivateKey)
+      update(bytes)
+      sign()
+    }
+  }
+
+  private fun deleteKey(alias: String) {
+    try {
+      val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+      keyStore.deleteEntry(alias)
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun postJson(path: String, body: JSONObject): JSONObject {
+    val connection = (URL(SERVER_URL + path).openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      connectTimeout = 5000
+      readTimeout = 15000
+      doOutput = true
+      setRequestProperty("Content-Type", "application/json; charset=utf-8")
+    }
+    connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+    val code = connection.responseCode
+    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+    val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+    connection.disconnect()
+    val json = if (text.isBlank()) JSONObject() else JSONObject(text)
+    if (code !in 200..299) throw IOException(json.optString("error", "HTTP $code"))
+    return json
+  }
+
+  override fun onSensorChanged(event: SensorEvent) {
+    if (!recording) return
+    recordSample(event)
+    when (event.sensor.type) {
+      Sensor.TYPE_GAME_ROTATION_VECTOR, Sensor.TYPE_ROTATION_VECTOR -> handleRotation(event)
+      Sensor.TYPE_GRAVITY -> handleGravity(event)
+      Sensor.TYPE_GYROSCOPE -> latestGyroDegS = sqrt(
+        event.values[0] * event.values[0] + event.values[1] * event.values[1] + event.values[2] * event.values[2]
+      ) * 180.0 / PI
+      Sensor.TYPE_ACCELEROMETER -> {
+        val current = floatArrayOf(event.values[0], event.values[1], event.values[2])
+        latestAccDelta = prevAccel?.let {
+          val dx = current[0] - it[0]
+          val dy = current[1] - it[1]
+          val dz = current[2] - it[2]
+          sqrt(dx * dx + dy * dy + dz * dz).toDouble()
+        } ?: Double.POSITIVE_INFINITY
+        prevAccel = current
+      }
+    }
+    if (state == RunState.PLACE) checkPlace(event.timestamp)
+  }
+
+  private fun recordSample(event: SensorEvent) {
+    val arr = JSONArray()
+    arr.put((event.timestamp - runStartNs) / 1_000_000.0)
+    arr.put(sensorName(event.sensor.type))
+    arr.put(event.values[0].toDouble())
+    arr.put(event.values.getOrNull(1)?.toDouble() ?: 0.0)
+    arr.put(event.values.getOrNull(2)?.toDouble() ?: 0.0)
+    samples.add(arr.toString())
+  }
+
+  private fun sensorName(type: Int) = when (type) {
+    Sensor.TYPE_GAME_ROTATION_VECTOR -> "gameRotation"
+    Sensor.TYPE_ROTATION_VECTOR -> "rotation"
+    Sensor.TYPE_GRAVITY -> "gravity"
+    Sensor.TYPE_GYROSCOPE -> "gyroscope"
+    Sensor.TYPE_ACCELEROMETER -> "accelerometer"
+    Sensor.TYPE_LINEAR_ACCELERATION -> "linearAcceleration"
+    else -> "type$type"
+  }
+
+  private fun handleRotation(event: SensorEvent) {
+    if (state != RunState.TILT) return
+    val rot = FloatArray(9)
+    SensorManager.getRotationMatrixFromVector(rot, event.values)
+    val baseline = baselineRot
+    if (baseline == null) {
+      baselineRot = rot.copyOf()
+      return
+    }
+    val rv = relativeRotation(baseline, rot)
+    var progress = when (direction) {
+      "forward" -> -rv[0]
+      "back" -> rv[0]
+      "left" -> -rv[1]
+      else -> rv[1]
+    }
+    if (progress < 0) {
+      baselineRot = rot.copyOf()
+      progress = 0.0
+    }
+    tiltPeakDeg = max(tiltPeakDeg, progress)
+    tiltProgress?.progress = min(100, ((progress / TILT_THRESHOLD_DEG) * 100).toInt())
+    if (progress >= TILT_THRESHOLD_DEG) {
+      if (tiltAboveSinceNs == null) tiltAboveSinceNs = event.timestamp
+      if ((event.timestamp - tiltAboveSinceNs!!) / 1_000_000 >= TILT_HOLD_MS) finishTilt()
+    } else {
+      tiltAboveSinceNs = null
+    }
+  }
+
+  private fun relativeRotation(from: FloatArray, to: FloatArray): DoubleArray {
+    fun m(i: Int, j: Int) =
+      from[0 * 3 + i] * to[0 * 3 + j] +
+        from[1 * 3 + i] * to[1 * 3 + j] +
+        from[2 * 3 + i] * to[2 * 3 + j]
+    val trace = m(0, 0) + m(1, 1) + m(2, 2)
+    val theta = acos(max(-1f, min(1f, (trace - 1) / 2)).toDouble())
+    if (theta < 1e-6) return doubleArrayOf(0.0, 0.0, 0.0)
+    val k = theta * 180.0 / PI / (2 * kotlin.math.sin(theta))
+    return doubleArrayOf(
+      (m(2, 1) - m(1, 2)) * k,
+      (m(0, 2) - m(2, 0)) * k,
+      (m(1, 0) - m(0, 1)) * k,
+    )
+  }
+
+  private fun handleGravity(event: SensorEvent) {
+    val x = event.values[0]
+    val y = event.values[1]
+    val z = event.values[2]
+    val norm = sqrt(x * x + y * y + z * z)
+    if (norm > 0) latestFlatDeg = acos(max(-1f, min(1f, z / norm))).toDouble() * 180.0 / PI
+  }
+
+  private fun checkPlace(timestampNs: Long) {
+    val flat = latestFlatDeg ?: return
+    val gyro = latestGyroDegS
+    val delta = latestAccDelta ?: Double.POSITIVE_INFINITY
+    val still = flat <= PLACE_FLAT_MAX_DEG &&
+      (gyro == null || gyro <= PLACE_STILL_GYRO_DEG_S) &&
+      delta <= PLACE_STILL_ACC_DELTA
+    if (still) {
+      if (stillSinceNs == null) stillSinceNs = timestampNs
+      val progress = (timestampNs - stillSinceNs!!) / 1_000_000.0 / PLACE_HOLD_MS
+      placeProgress?.progress = min(100, (progress * 100).toInt())
+      if (progress >= 1.0) finishPlace()
+    } else {
+      stillSinceNs = null
+      placeProgress?.progress = 0
+    }
+  }
+
+  private fun vibrate(pattern: LongArray) {
+    val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
+    if (Build.VERSION.SDK_INT >= 26) {
+      vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+    } else {
+      @Suppress("DEPRECATION") vibrator.vibrate(pattern, -1)
+    }
+  }
+
+  private fun showDone(ok: Boolean, detail: String) {
+    state = RunState.DONE
+    root.removeAllViews()
+    val layout = column()
+    layout.addView(text(if (ok) "✓ Verified locally" else "✗ Verification failed", 28f, if (ok) Color.rgb(46, 204, 113) else Color.rgb(255, 77, 109)))
+    layout.addView(muted(if (ok) "Server accepted the hardware-attested signature." else detail, 14f))
+    layout.addView(button("Run again") { showIntro() })
+    root.addView(layout)
+  }
+
+  override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+  private fun logEvent(name: String) {
+    val obj = JSONObject()
+      .put("name", name)
+      .put("tMs", (System.nanoTime() - runStartNs) / 1_000_000.0)
+    events.add(obj.toString())
+  }
+
+  private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+}
