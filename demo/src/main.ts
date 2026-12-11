@@ -246,6 +246,7 @@ function runTap() {
   const shownAt = now();
   let downOnBerry: number | null = null;
   let misses = 0;
+  let triggered = false;
 
   const onMiss = (e: PointerEvent) => {
     if (e.target !== berry) misses++;
@@ -257,6 +258,11 @@ function runTap() {
   });
   berry.addEventListener("pointerup", (e) => {
     if (downOnBerry !== e.pointerId) return;
+    if (triggered) {
+      log.tap!.extraTapsAfterBuzz = ((log.tap!.extraTapsAfterBuzz as number) ?? 0) + 1;
+      return;
+    }
+    triggered = true;
     document.removeEventListener("pointerdown", onMiss);
     const rect = berry.getBoundingClientRect();
     const activationAtTap = activation();
