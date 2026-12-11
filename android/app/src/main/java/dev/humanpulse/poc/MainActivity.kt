@@ -8,6 +8,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.security.keystore.KeyGenParameterSpec
@@ -153,7 +154,7 @@ class MainActivity : Activity(), SensorEventListener {
     prevAccel = null
     stillSinceNs = null
     sessionId = UUID.randomUUID().toString()
-    runStartNs = System.nanoTime()
+    runStartNs = SystemClock.elapsedRealtimeNanos()
     runStartWallMs = System.currentTimeMillis()
     recording = true
     logEvent("start")
@@ -230,7 +231,7 @@ class MainActivity : Activity(), SensorEventListener {
       setBackgroundColor(Color.TRANSPARENT)
       setOnClickListener {
         if (state == RunState.TAP) {
-          tapAtNs = System.nanoTime()
+          tapAtNs = SystemClock.elapsedRealtimeNanos()
           logEvent("tap")
           showPlace()
         }
@@ -519,7 +520,7 @@ class MainActivity : Activity(), SensorEventListener {
   private fun vibrate(pattern: LongArray) {
     val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
     if (Build.VERSION.SDK_INT >= 26) {
-      vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+      vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0L) + pattern, -1))
     } else {
       @Suppress("DEPRECATION") vibrator.vibrate(pattern, -1)
     }
@@ -540,7 +541,7 @@ class MainActivity : Activity(), SensorEventListener {
   private fun logEvent(name: String) {
     val obj = JSONObject()
       .put("name", name)
-      .put("tMs", (System.nanoTime() - runStartNs) / 1_000_000.0)
+      .put("tMs", (SystemClock.elapsedRealtimeNanos() - runStartNs) / 1_000_000.0)
     events.add(obj.toString())
   }
 
