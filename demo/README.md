@@ -3,17 +3,17 @@
 A single browser page that runs one test and records everything:
 
 1. **Tilt** the phone in a random direction. "Hold your phone steady" shows
-   for at least 1.5 s with a countdown ring, and the arrow appears only once
-   the phone is steady, so the starting position is recorded first.
+   with a 1 s countdown ring; the starting position is recorded and the arrow
+   appears exactly when the ring completes.
 2. **Tap the strawberry** at a random spot on the screen.
 3. **Put the phone flat on a table.** The app keeps recording and waits until
-   the phone is flat and still for 1 s. After 10 s a "Skip" button appears if
-   you can't put it down.
-4. A check mark draws and **"Verified"** appears. Once the check mark finishes
-   drawing, a **random vibration pattern** plays (two pulses of 0.4–0.6 s with
-   a 0.25–0.4 s gap), which doubles as haptic feedback, while the
-   accelerometer records the phone's response on the table. Nothing is scored
-   yet; this run only collects data.
+   the phone is flat and still for 0.7 s (brief noise under 0.1 s is
+   ignored). After 10 s a "Skip" button appears if you can't put it down.
+4. A **random vibration pattern** plays immediately (two pulses of 0.4–0.6 s
+   with a 0.25–0.4 s gap) while the accelerometer records the phone's
+   response on the table. The 0.7 s still period is the baseline.
+5. A check mark draws and **"Verified"** appears. Nothing is scored yet; this
+   run only collects data.
 
 Each run saves a detailed JSON log to `demo/logs/` on your PC, sent over the
 USB connection. Nothing leaves your machine, and nothing is hosted publicly.
@@ -54,7 +54,7 @@ and vibration work without HTTPS. The dev server listens on your PC's
 Start each run with the phone in your hand, put it on a table when asked, and
 run the test about 10 times. Each run prints `[human-pulse] saved logs/<file>.json` in the terminal.
 If saving fails, the phone shows an error; check the terminal running Vite.
-The version (e.g. `v0.0.2`) shows on the start and result screens and is saved
+The version (e.g. `v0.0.3`) shows on the start and result screens and is saved
 in each log as `appVersion`.
 
 To debug, open `chrome://inspect` in Chrome on your PC to see the phone's

@@ -6,16 +6,15 @@ const TILT_THRESHOLD_DEG = 20;
 const TILT_HOLD_MS = 250;
 const POST_BUZZ_RECORD_MS = 1200;
 const NO_SENSOR_SKIP_MS = 3000;
-const SETTLE_MIN_MS = 1500;
-const SETTLE_MAX_MS = 3000;
+const SETTLE_MS = 1000;
 const SETTLE_WINDOW_MS = 200;
 const SETTLE_MAX_DEG = 2;
-const TAP_JOLT_MS = 300;
 const CHECK_DRAW_FALLBACK_MS = 1200;
 const PLACE_FLAT_MAX_DEG = 10;
 const PLACE_STILL_GYRO_DEG_S = 3;
 const PLACE_STILL_ACC_DELTA = 0.3;
-const PLACE_HOLD_MS = 1000;
+const PLACE_HOLD_MS = 700;
+const PLACE_BAD_TOLERANCE_MS = 100;
 const PLACE_SKIP_MS = 10000;
 
 const app = document.querySelector<HTMLElement>("#app")!;
@@ -43,6 +42,7 @@ interface RunLog {
   steps: { name: string; startT: number; endT?: number; detail?: unknown }[];
   tilt?: Record<string, unknown>;
   tap?: Record<string, unknown>;
+  check?: Record<string, unknown>;
   place?: Record<string, unknown>;
   vibration?: Record<string, unknown>;
   result?: Record<string, unknown>;
@@ -191,7 +191,7 @@ function runTilt() {
   const skip = app.querySelector<HTMLButtonElement>("#skip")!;
   const startedAt = now();
   const settling: { t: number; mat: number[] }[] = [];
-  let baseline: { t: number; settled: boolean; sample: OrientationSample; mat: number[] } | null = null;
+  let baseline: { t: number; settled: boolean; spreadDeg: number; sample: OrientationSample; mat: number[] } | null = null;
   let aboveSince: number | null = null;
   let peak = 0;
   let done = false;
@@ -207,7 +207,7 @@ function runTilt() {
       holdMs: TILT_HOLD_MS,
       outcome,
       method: "relative rotation in device frame from deviceorientation matrix",
-      baseline: baseline ? { t: baseline.t, settled: baseline.settled, settleMs: Number((baseline.t - startedAt).toFixed(1)), sample: baseline.sample } : null,
+      baseline: baseline ? { t: baseline.t, settled: baseline.settled, spreadDeg: baseline.spreadDeg, settleMaxDeg: SETTLE_MAX_DEG, settleMs: Number((baseline.t - startedAt).toFixed(1)), sample: baseline.sample } : null,
       peakProgressDeg: Number(peak.toFixed(2)),
       reachedSample: sample ?? null,
       durationMs: Number((now() - startedAt).toFixed(1)),
@@ -229,9 +229,9 @@ function runTilt() {
       const elapsed = s.t - startedAt;
       const recent = settling.filter((p) => p.t >= s.t - SETTLE_WINDOW_MS);
       const spread = Math.max(...recent.map((p) => Math.hypot(...relativeRotation(p.mat, mat))));
-      const settled = elapsed >= SETTLE_MIN_MS && recent[0].t <= s.t - SETTLE_WINDOW_MS * 0.8 && spread <= SETTLE_MAX_DEG;
-      if (settled || elapsed >= SETTLE_MAX_MS) {
-        baseline = { t: s.t, settled, sample: s, mat };
+      if (elapsed >= SETTLE_MS) {
+        const settled = recent[0].t <= s.t - SETTLE_WINDOW_MS * 0.8 && spread <= SETTLE_MAX_DEG;
+        baseline = { t: s.t, settled, spreadDeg: Number(spread.toFixed(2)), sample: s, mat };
         app.querySelector("#settle")!.classList.add("hidden");
         app.querySelector("#arrow")!.classList.remove("hidden");
         app.querySelector("#tilt-text")!.textContent = text;
@@ -319,15 +319,15 @@ function runPlace(tapT: number) {
       <div class="arrow">📱</div>
       <h2 class="big">Put your phone flat on a table</h2>
       <div class="meter"><div class="fill" id="fill"></div></div>
-      <p class="muted" id="place-status">Waiting until it's flat and still…</p>
+      <p class="muted">Leave it there until it buzzes</p>
       <button id="skip" class="ghost hidden">Can't put it down? Skip</button>
     </section>`;
   const fill = app.querySelector<HTMLElement>("#fill")!;
-  const status = app.querySelector<HTMLElement>("#place-status")!;
   const skip = app.querySelector<HTMLButtonElement>("#skip")!;
   const shownAt = now();
   let prev: MotionSample | null = null;
   let stillSince: number | null = null;
+  let badSince: number | null = null;
   let firstFlatAt: number | null = null;
   let done = false;
 
@@ -343,13 +343,14 @@ function runPlace(tapT: number) {
       stillGyroDegS: PLACE_STILL_GYRO_DEG_S,
       stillAccDelta: PLACE_STILL_ACC_DELTA,
       holdMs: PLACE_HOLD_MS,
+      badToleranceMs: PLACE_BAD_TOLERANCE_MS,
       placedAt,
       tapToPlacedMs: Number((placedAt - tapT).toFixed(1)),
       firstFlatMs: firstFlatAt == null ? null : Number((firstFlatAt - shownAt).toFixed(1)),
       flatDegAtPlaced: last ? Number(last.flatDeg.toFixed(2)) : null,
       gyroAtPlacedDegS: last?.gyro == null ? null : Number(last.gyro.toFixed(3)),
     };
-    void runCheckThenBuzz(tapT, outcome);
+    void runBuzzThenCheck(tapT, placedAt);
   };
 
   const skipTimer = setTimeout(() => skip.classList.remove("hidden"), PLACE_SKIP_MS);
@@ -369,16 +370,15 @@ function runPlace(tapT: number) {
     if (flat) firstFlatAt ??= m.t;
     const still = flat && (gyro == null || gyro <= PLACE_STILL_GYRO_DEG_S) && delta <= PLACE_STILL_ACC_DELTA;
     if (still) {
+      badSince = null;
       stillSince ??= m.t;
-      const progress = (m.t - stillSince) / PLACE_HOLD_MS;
-      fill.style.width = `${Math.min(1, progress) * 100}%`;
-      status.textContent = "Keep it still…";
-      if (progress >= 1) finish("flat", { flatDeg, gyro });
     } else {
-      stillSince = null;
-      fill.style.width = "0%";
-      status.textContent = flat ? "Waiting until it's still…" : "Waiting until it's flat and still…";
+      badSince ??= m.t;
+      if (!flat || m.t - badSince >= PLACE_BAD_TOLERANCE_MS) stillSince = null;
     }
+    const progress = stillSince == null ? 0 : (m.t - stillSince) / PLACE_HOLD_MS;
+    fill.style.width = `${Math.min(1, progress) * 100}%`;
+    if (still && progress >= 1) finish("flat", { flatDeg, gyro });
   };
 }
 
@@ -409,9 +409,25 @@ function waitForCheckDrawn(mark: Element): Promise<"animationend" | "timeout"> {
   });
 }
 
-async function runCheckThenBuzz(tapT: number, placed: "flat" | "skipped") {
+async function runBuzzThenCheck(tapT: number, placedAt: number) {
+  step("buzz");
+  const pattern = randomPattern();
+  const activationAtCall = activation();
+  const calledAt = now();
+  const accepted = typeof navigator.vibrate === "function" ? navigator.vibrate(pattern) : null;
+  const total = pattern.reduce((a, b) => a + b, 0);
+  log.vibration = {
+    pattern,
+    patternMs: total,
+    calledAt,
+    accepted,
+    activationAtCall,
+    tapToBuzzMs: Number((calledAt - tapT).toFixed(1)),
+    placedToBuzzMs: Number((calledAt - placedAt).toFixed(1)),
+  };
+  await sleep(total);
+
   step("check");
-  const checkStart = now();
   log.result = { outcome: "verified", note: "Demo only: data is recorded, nothing is scored yet." };
   app.innerHTML = `
     <section class="screen center">
@@ -420,7 +436,7 @@ async function runCheckThenBuzz(tapT: number, placed: "flat" | "skipped") {
         <path class="check-mark" d="M14 27 L22.5 35.5 L39 17" />
       </svg>
       <h1 class="verified">Verified</h1>
-      <p class="muted small" id="phase">${placed === "flat" ? "Leave it on the table…" : "Hold still…"}</p>
+      <p class="muted small" id="phase"></p>
       <div id="details" class="details hidden">
         <dl class="stats" id="stats"></dl>
         <p class="muted small hidden" id="save-error"></p>
@@ -428,20 +444,12 @@ async function runCheckThenBuzz(tapT: number, placed: "flat" | "skipped") {
         <p class="muted small version">v${__APP_VERSION__}</p>
       </div>
     </section>`;
-  const drawnBy = await waitForCheckDrawn(app.querySelector(".check-mark")!);
-
-  step("buzz");
-  const pattern = randomPattern();
-  const activationAtCall = activation();
-  const calledAt = now();
-  const accepted = typeof navigator.vibrate === "function" ? navigator.vibrate(pattern) : null;
-  const total = pattern.reduce((a, b) => a + b, 0);
-  log.vibration = { pattern, patternMs: total, calledAt, accepted, activationAtCall, tapToBuzzMs: Number((calledAt - tapT).toFixed(1)), checkDrawnBy: drawnBy };
-  await sleep(total + POST_BUZZ_RECORD_MS);
+  const [drawnBy] = await Promise.all([waitForCheckDrawn(app.querySelector(".check-mark")!), sleep(POST_BUZZ_RECORD_MS)]);
+  log.check = { drawnBy };
   log.vibration.recordUntil = now();
 
   step("done");
-  const stillStart = checkStart + TAP_JOLT_MS;
+  const stillStart = Math.max(tapT, placedAt - PLACE_HOLD_MS);
   log.summary = summarize();
   log.features = {
     place: placementFeatures(tapT, (log.place as { placedAt: number }).placedAt),
