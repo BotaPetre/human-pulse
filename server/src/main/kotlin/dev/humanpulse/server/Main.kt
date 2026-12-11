@@ -11,6 +11,7 @@ import com.android.keyattestation.verifier.challengecheckers.ChallengeMatcher
 import com.android.keyattestation.verifier.getGoogleRevocationStatusFromWeb
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.protobuf.ByteString
@@ -32,6 +33,10 @@ import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.math.acos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 private const val PACKAGE_NAME = "dev.humanpulse.poc"
 private const val DEFAULT_PORT = 8787
@@ -48,6 +53,7 @@ class ChallengeState(
   val challenge: ByteArray,
   val createdAtMs: Long,
   val expiresAtMs: Long,
+  val taskJson: String,
 ) {
   @Volatile var publicKey: PublicKey? = null
   @Volatile var attestationSummary: JsonObject? = null
@@ -88,8 +94,9 @@ class VerifierService {
     } else {
       emptySet()
     }
+    val minimumAppVersion = System.getenv("HP_MIN_APP_VERSION")?.toBigIntegerOrNull() ?: BigInteger.ONE
     val expectedAppId = AttestationApplicationId(
-      packages = setOf(AttestationPackageInfo(PACKAGE_NAME, BigInteger.ONE)),
+      packages = setOf(AttestationPackageInfo(PACKAGE_NAME, minimumAppVersion)),
       signatures = signatures,
     )
     verifier = Verifier(
@@ -104,11 +111,32 @@ class VerifierService {
     val challenge = ByteArray(32).also(random::nextBytes)
     val id = ByteArray(12).also(random::nextBytes).joinToString("") { "%02x".format(it) }
     val now = System.currentTimeMillis()
-    challenges[id] = ChallengeState(id, challenge, now, now + CHALLENGE_TTL_MS)
+    val task = newTask()
+    val taskJson = gson.toJson(task)
+    challenges[id] = ChallengeState(id, challenge, now, now + CHALLENGE_TTL_MS, taskJson)
     return JsonObject().apply {
       addProperty("challengeId", id)
       addProperty("challengeBase64", b64.encodeToString(challenge))
       addProperty("expiresAtMs", now + CHALLENGE_TTL_MS)
+      addProperty("taskJson", taskJson)
+      add("task", task)
+    }
+  }
+
+  private fun newTask(): JsonObject {
+    val directions = listOf("left", "right", "forward", "back")
+    val buzzPattern = JsonArray().apply {
+      add(400 + random.nextInt(201))
+      add(250 + random.nextInt(151))
+      add(400 + random.nextInt(201))
+    }
+    return JsonObject().apply {
+      addProperty("version", 1)
+      addProperty("tiltDirection", directions[random.nextInt(directions.size)])
+      addProperty("tiltMinDeg", 22 + random.nextInt(9))
+      addProperty("tiltHoldMs", 220 + random.nextInt(131))
+      add("buzzPatternMs", buzzPattern)
+      addProperty("maxRunMs", 30_000)
     }
   }
 
@@ -143,6 +171,8 @@ class VerifierService {
         }
         if (result.securityLevel == SecurityLevel.SOFTWARE) {
           403 to error("software-backed attestation rejected")
+        } else if (result.verifiedBootState != VerifiedBootState.VERIFIED || !result.deviceLocked) {
+          403 to error("device boot state rejected: verifiedBootState=${result.verifiedBootState}, deviceLocked=${result.deviceLocked}")
         } else {
           state.publicKey = result.publicKey
           state.attestationSummary = summary
@@ -151,9 +181,6 @@ class VerifierService {
             add("attestation", summary)
             if (!signatureConfigured) {
               addProperty("warning", "HP_EXPECTED_SIGNING_CERT_SHA256 is not configured; package version is checked but signing-certificate pinning is not")
-            }
-            if (result.verifiedBootState != VerifiedBootState.VERIFIED || !result.deviceLocked) {
-              addProperty("bootWarning", "device is not reporting VERIFIED boot with a locked device; recorded but not enforced in this POC")
             }
           }.let { 200 to it }
         }
@@ -198,25 +225,45 @@ class VerifierService {
     }
     if (!valid) return 403 to error("signature verification failed")
 
+    val payload = try {
+      JsonParser.parseString(payloadJson).asJsonObject
+    } catch (e: Exception) {
+      return 400 to error("payloadJson is not valid JSON object")
+    }
+    if (payload.get("challengeId")?.asString != challengeId) {
+      return 403 to error("payload challengeId mismatch")
+    }
+    if (payload.get("taskJson")?.asString != state.taskJson) {
+      return 403 to error("server task binding mismatch")
+    }
+
+    val consistency = evaluatePhysicalConsistency(payload, state.taskJson)
+    if (!consistency.get("ok").asBoolean) {
+      val failures = consistency.getAsJsonArray("failures").joinToString("; ") { it.asString }
+      return 403 to error("physical consistency failed: $failures")
+    }
+
     state.consumed = true
-    val saved = saveRun(challengeId, request, state)
+    val saved = saveRun(challengeId, request, state, consistency)
     return 200 to JsonObject().apply {
       addProperty("ok", true)
-      addProperty("outcome", "attested-signature-verified")
+      addProperty("outcome", "attested-signature-and-physical-consistency-verified")
       addProperty("saved", saved.toString())
       add("attestation", state.attestationSummary)
-      addProperty("securityNote", "The hardware-backed key signed this payload; this does not prove the sensor values themselves or humanity")
+      add("physicalConsistency", consistency)
+      addProperty("securityNote", "The hardware-backed key signed this payload and the server checked physical consistency; this does not prove sensor provenance or humanity")
     }
   }
 
-  private fun saveRun(challengeId: String, request: JsonObject, state: ChallengeState): Path {
+  private fun saveRun(challengeId: String, request: JsonObject, state: ChallengeState, consistency: JsonObject): Path {
     val logDir = Path.of("logs")
     Files.createDirectories(logDir)
     val record = JsonObject().apply {
-      addProperty("schema", "human-pulse-attestation-poc/1")
+      addProperty("schema", "human-pulse-attestation-poc/2")
       addProperty("receivedAt", Instant.now().toString())
       addProperty("challengeId", challengeId)
       add("attestation", state.attestationSummary)
+      add("physicalConsistency", consistency)
       add("payload", JsonParser.parseString(request.get("payloadJson").asString).asJsonObject)
       addProperty("payloadSha256", request.get("payloadSha256").asString)
       addProperty("signatureBase64", request.get("signatureBase64").asString)
@@ -225,6 +272,335 @@ class VerifierService {
     val path = logDir.resolve("$timestamp-$challengeId-verified.json")
     Files.writeString(path, prettyGson.toJson(record), StandardCharsets.UTF_8)
     return path
+  }
+}
+
+private data class SensorSample(
+  val tMs: Double,
+  val type: String,
+  val x: Double,
+  val y: Double,
+  val z: Double,
+  val w: Double?,
+)
+
+private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): JsonObject {
+  val result = JsonObject()
+  val checks = JsonObject()
+  val metrics = JsonObject()
+  val failuresArray = JsonArray()
+  val failureMessages = mutableListOf<String>()
+  var score = 0
+
+  fun addMetric(name: String, value: Number) {
+    metrics.addProperty(name, value)
+  }
+
+  fun check(name: String, points: Int, passed: Boolean, critical: Boolean, detail: String) {
+    checks.add(name, JsonObject().apply {
+      addProperty("passed", passed)
+      addProperty("points", points)
+      addProperty("detail", detail)
+    })
+    if (passed) {
+      score += points
+    } else if (critical) {
+      failureMessages.add("$name: $detail")
+    }
+  }
+
+  val task = try {
+    JsonParser.parseString(taskJson).asJsonObject
+  } catch (e: Exception) {
+    JsonObject()
+  }
+  val expectedDirection = task.get("tiltDirection")?.asString.orEmpty()
+  val expectedTiltMinDeg = task.get("tiltMinDeg")?.asDouble ?: 0.0
+  val expectedBuzzPattern = task.getAsJsonArray("buzzPatternMs")?.map { it.asLong } ?: emptyList()
+
+  val events = payload.getAsJsonArray("events")?.mapNotNull {
+    if (it.isJsonObject) it.asJsonObject else null
+  } ?: emptyList()
+  fun eventTime(name: String): Double? =
+    events.firstOrNull { it.get("name")?.asString == name }?.get("tMs")?.asDouble
+
+  val taskReadyT = eventTime("task-ready")
+  val tiltT = eventTime("tilt-reached")
+  val tapT = eventTime("tap")
+  val placedT = eventTime("placed")
+  val buzzT = eventTime("buzz")
+  val timingDetail = "tilt=$tiltT tap=$tapT placed=$placedT buzz=$buzzT"
+  val eventsPresent = tiltT != null && tapT != null && placedT != null && buzzT != null
+  val timingOk = eventsPresent &&
+    tiltT!! >= 0.0 &&
+    tapT!! > tiltT &&
+    placedT!! > tapT &&
+    buzzT!! >= placedT &&
+    placedT - tapT >= 250.0 &&
+    buzzT - placedT <= 500.0 &&
+    buzzT <= (task.get("maxRunMs")?.asDouble ?: 30_000.0)
+  check("event-order-and-timing", 15, timingOk, critical = true, timingDetail)
+
+  val samples = parseSamples(payload)
+  val runObj = payload.getAsJsonObject("run")
+  val actualDirection = runObj?.get("tiltDirection")?.asString.orEmpty()
+  val tiltPeak = runObj?.get("tiltPeakDeg")?.asDouble ?: 0.0
+  val tiltMotion = if (tiltT != null) {
+    evaluateTiltMotion(samples, taskReadyT ?: 0.0, tiltT, expectedDirection, expectedTiltMinDeg)
+  } else {
+    JsonObject().apply {
+      addProperty("passed", false)
+      addProperty("measuredTiltDeg", 0.0)
+      addProperty("detail", "missing tilt-reached event")
+    }
+  }
+  tiltMotion.entrySet().forEach { (key, value) ->
+    if (key != "passed" && key != "detail") metrics.add(key, value)
+  }
+  addMetric("reportedTiltPeakDeg", tiltPeak)
+  check(
+    "server-tilt-task",
+    15,
+    actualDirection == expectedDirection &&
+      tiltPeak >= expectedTiltMinDeg - 2.0 &&
+      tiltMotion.get("passed").asBoolean,
+    critical = true,
+    "expected=$expectedDirection/$expectedTiltMinDeg reported=$actualDirection/$tiltPeak measured=${tiltMotion.get("detail").asString}",
+  )
+
+  val actualBuzzPattern = try {
+    runObj?.getAsJsonArray("buzzPatternMs")?.map { it.asLong } ?: emptyList()
+  } catch (e: Exception) {
+    emptyList()
+  }
+  check(
+    "server-buzz-pattern",
+    10,
+    actualBuzzPattern == expectedBuzzPattern,
+    critical = true,
+    "expected=$expectedBuzzPattern actual=$actualBuzzPattern",
+  )
+
+  val sampleTypes = samples.map { it.type }.toSet()
+  val sampleDuration = if (samples.isEmpty()) 0.0 else samples.maxOf { it.tMs } - samples.minOf { it.tMs }
+  addMetric("sampleCount", samples.size)
+  addMetric("sampleDurationMs", sampleDuration)
+  check(
+    "sensor-coverage",
+    10,
+    samples.size >= 400 &&
+      sampleDuration >= 1500.0 &&
+      "accelerometer" in sampleTypes &&
+      "gyroscope" in sampleTypes &&
+      ("gravity" in sampleTypes || "rotation" in sampleTypes || "gameRotation" in sampleTypes),
+    critical = false,
+    "count=${samples.size} durationMs=$sampleDuration types=$sampleTypes",
+  )
+
+  if (placedT != null) {
+    val placement = evaluatePlacement(samples, placedT)
+    placement.entrySet().forEach { (key, value) -> metrics.add(key, value) }
+    check(
+      "physical-placement",
+      20,
+      placement.get("passed").asBoolean,
+      critical = true,
+      placement.get("detail").asString,
+    )
+  } else {
+    check("physical-placement", 20, false, critical = true, "missing placed event")
+  }
+
+  if (buzzT != null && expectedBuzzPattern.size == 3) {
+    val buzz = evaluateBuzzResponse(samples, buzzT, expectedBuzzPattern)
+    buzz.entrySet().forEach { (key, value) -> metrics.add(key, value) }
+    check(
+      "vibration-coupling",
+      30,
+      buzz.get("passed").asBoolean,
+      critical = true,
+      buzz.get("detail").asString,
+    )
+  } else {
+    check("vibration-coupling", 30, false, critical = true, "missing buzz event or invalid pattern")
+  }
+
+  failureMessages.forEach { failuresArray.add(it) }
+  val ok = failureMessages.isEmpty() && score >= 80
+  result.addProperty("ok", ok)
+  result.addProperty("score", score)
+  result.addProperty("threshold", 80)
+  result.add("checks", checks)
+  result.add("metrics", metrics)
+  result.add("failures", failuresArray)
+  result.addProperty("interpretation", "physical consistency evidence only; not sensor provenance or human proof")
+  return result
+}
+
+private fun parseSamples(payload: JsonObject): List<SensorSample> {
+  val array = payload.getAsJsonArray("sensorSamples") ?: return emptyList()
+  return array.mapNotNull { element ->
+    try {
+      val row = element.asJsonArray
+      SensorSample(
+        tMs = row[0].asDouble,
+        type = row[1].asString,
+        x = row[2].asDouble,
+        y = row[3].asDouble,
+        z = row[4].asDouble,
+        w = if (row.size() > 5) row[5].asDouble else null,
+      )
+    } catch (e: Exception) {
+      null
+    }
+  }
+}
+
+private fun evaluateTiltMotion(
+  samples: List<SensorSample>,
+  taskReadyT: Double,
+  tiltT: Double,
+  direction: String,
+  minimumDeg: Double,
+): JsonObject {
+  val rotationSamples = samples.filter {
+    (it.type == "gameRotation" || it.type == "rotation") && it.tMs >= taskReadyT && it.tMs <= tiltT
+  }.sortedBy { it.tMs }
+  if (rotationSamples.size < 5) {
+    return JsonObject().apply {
+      addProperty("passed", false)
+      addProperty("measuredTiltDeg", 0.0)
+      addProperty("detail", "insufficient rotation samples=${rotationSamples.size}")
+    }
+  }
+
+  var baseline = rotationMatrixFromVector(rotationSamples.first())
+  var measuredPeak = 0.0
+  for (sample in rotationSamples.drop(1)) {
+    val current = rotationMatrixFromVector(sample)
+    val rv = relativeRotation(baseline, current)
+    var progress = when (direction) {
+      "forward" -> -rv[0]
+      "back" -> rv[0]
+      "left" -> -rv[1]
+      else -> rv[1]
+    }
+    if (progress < 0.0) {
+      baseline = current
+      progress = 0.0
+    }
+    measuredPeak = max(measuredPeak, progress)
+  }
+
+  return JsonObject().apply {
+    addProperty("passed", measuredPeak >= minimumDeg - 2.0)
+    addProperty("measuredTiltDeg", measuredPeak)
+    addProperty("rotationSampleCount", rotationSamples.size)
+    addProperty("detail", "direction=$direction measuredPeakDeg=$measuredPeak rotationSamples=${rotationSamples.size}")
+  }
+}
+
+private fun rotationMatrixFromVector(sample: SensorSample): DoubleArray {
+  val x = sample.x
+  val y = sample.y
+  val z = sample.z
+  val w = sample.w ?: sqrt(max(0.0, 1.0 - x * x - y * y - z * z))
+  return doubleArrayOf(
+    1.0 - 2.0 * (y * y + z * z),
+    2.0 * (x * y - w * z),
+    2.0 * (x * z + w * y),
+    2.0 * (x * y + w * z),
+    1.0 - 2.0 * (x * x + z * z),
+    2.0 * (y * z - w * x),
+    2.0 * (x * z - w * y),
+    2.0 * (y * z + w * x),
+    1.0 - 2.0 * (x * x + y * y),
+  )
+}
+
+private fun relativeRotation(from: DoubleArray, to: DoubleArray): DoubleArray {
+  fun m(i: Int, j: Int) =
+    from[0 * 3 + i] * to[0 * 3 + j] +
+      from[1 * 3 + i] * to[1 * 3 + j] +
+      from[2 * 3 + i] * to[2 * 3 + j]
+  val trace = m(0, 0) + m(1, 1) + m(2, 2)
+  val theta = acos(max(-1.0, min(1.0, (trace - 1.0) / 2.0)))
+  if (theta < 1e-6) return doubleArrayOf(0.0, 0.0, 0.0)
+  val k = theta * 180.0 / Math.PI / (2.0 * kotlin.math.sin(theta))
+  return doubleArrayOf(
+    (m(2, 1) - m(1, 2)) * k,
+    (m(0, 2) - m(2, 0)) * k,
+    (m(1, 0) - m(0, 1)) * k,
+  )
+}
+
+private fun evaluatePlacement(samples: List<SensorSample>, placedT: Double): JsonObject {
+  val gravityRows = samples.filter {
+    it.type == "gravity" && it.tMs >= placedT && it.tMs <= placedT + 500.0
+  }
+  val flatnessValues = gravityRows.mapNotNull {
+    val norm = sqrt(it.x * it.x + it.y * it.y + it.z * it.z)
+    if (norm > 0.0) acos(max(-1.0, min(1.0, it.z / norm))) * 180.0 / Math.PI else null
+  }
+  val averageFlatness = if (flatnessValues.isEmpty()) 180.0 else flatnessValues.average()
+
+  val gyroRows = samples.filter {
+    it.type == "gyroscope" && it.tMs >= placedT - 600.0 && it.tMs <= placedT - 100.0
+  }
+  val gyroRms = if (gyroRows.isEmpty()) {
+    Double.POSITIVE_INFINITY
+  } else {
+    sqrt(gyroRows.map {
+      val magnitude = sqrt(it.x * it.x + it.y * it.y + it.z * it.z) * 180.0 / Math.PI
+      magnitude * magnitude
+    }.average())
+  }
+
+  val passed = flatnessValues.size >= 5 && gyroRows.size >= 5 && averageFlatness <= 12.0 && gyroRms <= 6.0
+  return JsonObject().apply {
+    addProperty("passed", passed)
+    addProperty("averagePostPlacementFlatnessDeg", averageFlatness)
+    addProperty("prePlacementGyroRmsDegS", gyroRms)
+    addProperty("detail", "flatnessDeg=$averageFlatness gyroRmsDegS=$gyroRms gravitySamples=${flatnessValues.size} gyroSamples=${gyroRows.size}")
+  }
+}
+
+private fun evaluateBuzzResponse(samples: List<SensorSample>, buzzT: Double, pattern: List<Long>): JsonObject {
+  val accelerometer = samples.filter { it.type == "accelerometer" }
+  val source = if (accelerometer.isNotEmpty()) accelerometer else samples.filter { it.type == "linearAcceleration" }
+
+  fun axisDeviation(offsetStartMs: Double, offsetEndMs: Double): Pair<Double, Int> {
+    val rows = source.filter { it.tMs >= buzzT + offsetStartMs && it.tMs <= buzzT + offsetEndMs }
+    if (rows.size < 8) return 0.0 to rows.size
+    val meanX = rows.map { it.x }.average()
+    val meanY = rows.map { it.y }.average()
+    val meanZ = rows.map { it.z }.average()
+    fun deviation(selector: (SensorSample) -> Double, mean: Double) =
+      sqrt(rows.map { val d = selector(it) - mean; d * d }.average())
+    return ((deviation({ it.x }, meanX) + deviation({ it.y }, meanY) + deviation({ it.z }, meanZ)) / 3.0) to rows.size
+  }
+
+  val pre = axisDeviation(-700.0, -80.0)
+  val on1 = axisDeviation(20.0, pattern[0] - 20.0)
+  val off = axisDeviation(pattern[0] + 20.0, pattern[0] + pattern[1] - 20.0)
+  val on2 = axisDeviation(pattern[0] + pattern[1] + 20.0, pattern.sum() - 20.0)
+  val maxOn = max(on1.first, on2.first)
+  val baseline = max(pre.first, 0.005)
+  val offBaseline = max(off.first, 0.005)
+  val ratio = maxOn / baseline
+  val contrast = maxOn / offBaseline
+  val enoughSamples = min(min(on1.second, off.second), min(on2.second, pre.second)) >= 8
+  val passed = enoughSamples && ratio >= 1.8 && contrast >= 1.5
+
+  return JsonObject().apply {
+    addProperty("passed", passed)
+    addProperty("buzzPreAxisDeviation", pre.first)
+    addProperty("buzzOn1AxisDeviation", on1.first)
+    addProperty("buzzOffAxisDeviation", off.first)
+    addProperty("buzzOn2AxisDeviation", on2.first)
+    addProperty("buzzStillRatio", ratio)
+    addProperty("buzzOnOffContrast", contrast)
+    addProperty("detail", "ratio=$ratio contrast=$contrast pre=${pre.first} on1=${on1.first} off=${off.first} on2=${on2.first} samples=${pre.second}/${on1.second}/${off.second}/${on2.second}")
   }
 }
 

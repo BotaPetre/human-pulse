@@ -56,11 +56,12 @@ private const val POST_BUZZ_RECORD_MS = 1200L
 data class PreparedAttestation(
   val challengeId: String,
   val keyAlias: String,
+  val taskJson: String,
   val attestationResponse: JSONObject,
 )
 
 class MainActivity : Activity(), SensorEventListener {
-  private enum class RunState { INTRO, TILT, TAP, PLACE, FINISHING, DONE }
+  private enum class RunState { INTRO, PREPARING, TILT, TAP, PLACE, FINISHING, DONE }
 
   private lateinit var root: FrameLayout
   private lateinit var sensors: SensorManager
@@ -88,6 +89,10 @@ class MainActivity : Activity(), SensorEventListener {
   private var prevAccel: FloatArray? = null
   private var stillSinceNs: Long? = null
   private var tapAtNs = 0L
+  @Volatile private var taskJson: String? = null
+  @Volatile private var tiltMinDeg = TILT_THRESHOLD_DEG
+  @Volatile private var tiltHoldMs = TILT_HOLD_MS
+  @Volatile private var buzzPatternMs = longArrayOf(450, 300, 450)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -124,6 +129,18 @@ class MainActivity : Activity(), SensorEventListener {
 
   private fun muted(value: String, size: Float = 16f) = text(value, size, Color.rgb(154, 160, 170))
 
+  private fun packageVersionName(): String =
+    packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown"
+
+  private fun packageVersionCode(): Long =
+    if (Build.VERSION.SDK_INT >= 28) {
+      packageManager.getPackageInfo(packageName, 0).longVersionCode
+    } else {
+      @Suppress("DEPRECATION") packageManager.getPackageInfo(packageName, 0).versionCode.toLong()
+    }
+
+  private fun versionLabel(): String = "v${packageVersionName()} (${packageVersionCode()})"
+
   private fun button(value: String, onClick: () -> Unit): Button = Button(this).apply {
     text = value
     textSize = 18f
@@ -138,6 +155,7 @@ class MainActivity : Activity(), SensorEventListener {
     layout.addView(text("HumanPulse attestation POC", 24f))
     layout.addView(muted("Tilt, tap, put the phone flat. Attestation starts in the background when you press Start."))
     layout.addView(button("Start") { startRun() })
+    layout.addView(muted("App version: ${versionLabel()}", 12f))
     layout.addView(muted("Local verifier: $SERVER_URL", 12f))
     root.addView(layout)
   }
@@ -154,6 +172,10 @@ class MainActivity : Activity(), SensorEventListener {
     prevAccel = null
     stillSinceNs = null
     sessionId = UUID.randomUUID().toString()
+    taskJson = null
+    tiltMinDeg = TILT_THRESHOLD_DEG
+    tiltHoldMs = TILT_HOLD_MS
+    buzzPatternMs = longArrayOf(450, 300, 450)
     runStartNs = SystemClock.elapsedRealtimeNanos()
     runStartWallMs = System.currentTimeMillis()
     recording = true
@@ -161,7 +183,17 @@ class MainActivity : Activity(), SensorEventListener {
     registerSensors()
 
     prepareFuture = io.submit(Callable { prepareAttestation() })
-    showTilt()
+    showPreparing()
+  }
+
+  private fun showPreparing() {
+    state = RunState.PREPARING
+    root.removeAllViews()
+    val layout = column()
+    layout.addView(text("Preparing server challenge…", 22f))
+    layout.addView(muted("The verifier is choosing this run's tilt direction and vibration pattern."))
+    layout.addView(muted("App version: ${versionLabel()}", 12f))
+    root.addView(layout)
   }
 
   private fun registerSensors() {
@@ -184,7 +216,7 @@ class MainActivity : Activity(), SensorEventListener {
 
   private fun showTilt() {
     state = RunState.TILT
-    direction = listOf("left", "right", "forward", "back").random()
+    logEvent("task-ready")
     val (arrow, instruction) = when (direction) {
       "left" -> "⬅️" to "Tilt your phone to the left"
       "right" -> "➡️" to "Tilt your phone to the right"
@@ -277,7 +309,7 @@ class MainActivity : Activity(), SensorEventListener {
     layout.addView(muted("Keep the phone on the table for a moment."))
     root.addView(layout)
 
-    val pattern = longArrayOf(Random.nextLong(400, 600), Random.nextLong(250, 400), Random.nextLong(400, 600))
+    val pattern = buzzPatternMs.copyOf()
     logEvent("buzz")
     vibrate(pattern)
     io.execute {
@@ -319,6 +351,11 @@ class MainActivity : Activity(), SensorEventListener {
       .put("sessionId", sessionId)
       .put("startedAtMs", runStartWallMs)
       .put("challengeId", prepared.challengeId)
+      .put("taskJson", prepared.taskJson)
+      .put("app", JSONObject()
+        .put("packageName", packageName)
+        .put("versionName", packageVersionName())
+        .put("versionCode", packageVersionCode()))
       .put("device", JSONObject()
         .put("manufacturer", Build.MANUFACTURER)
         .put("model", Build.MODEL)
@@ -335,35 +372,55 @@ class MainActivity : Activity(), SensorEventListener {
   }
 
   private fun prepareAttestation(): PreparedAttestation {
-    val challengeResponse = postJson("/api/challenge", JSONObject())
-    val challengeId = challengeResponse.getString("challengeId")
-    val challenge = Base64.decode(challengeResponse.getString("challengeBase64"), Base64.NO_WRAP)
-    val alias = "hp_" + UUID.randomUUID().toString().replace("-", "")
+    try {
+      val challengeResponse = postJson("/api/challenge", JSONObject())
+      val challengeId = challengeResponse.getString("challengeId")
+      val challenge = Base64.decode(challengeResponse.getString("challengeBase64"), Base64.NO_WRAP)
+      val serverTaskJson = challengeResponse.getString("taskJson")
+      applyServerTask(serverTaskJson)
+      val alias = "hp_" + UUID.randomUUID().toString().replace("-", "")
 
-    val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    val existing = Collections.list(keyStore.aliases())
-    for (old in existing) {
-      if (old.startsWith("hp_")) keyStore.deleteEntry(old)
+      val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+      val existing = Collections.list(keyStore.aliases())
+      for (old in existing) {
+        if (old.startsWith("hp_")) keyStore.deleteEntry(old)
+      }
+
+      val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+      generator.initialize(
+        KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+          .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+          .setDigests(KeyProperties.DIGEST_SHA256)
+          .setAttestationChallenge(challenge)
+          .build()
+      )
+      generator.generateKeyPair()
+
+      val chain = JSONArray()
+      keyStore.getCertificateChain(alias).forEach { cert ->
+        chain.put(Base64.encodeToString(cert.encoded, Base64.NO_WRAP))
+      }
+      val attestationResponse = postJson("/api/attestation", JSONObject()
+        .put("challengeId", challengeId)
+        .put("certificateChain", chain))
+      return PreparedAttestation(challengeId, alias, serverTaskJson, attestationResponse)
+    } catch (e: Exception) {
+      runOnUiThread { showDone(false, e.toString()) }
+      throw e
     }
+  }
 
-    val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-    generator.initialize(
-      KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
-        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-        .setDigests(KeyProperties.DIGEST_SHA256)
-        .setAttestationChallenge(challenge)
-        .build()
-    )
-    generator.generateKeyPair()
-
-    val chain = JSONArray()
-    keyStore.getCertificateChain(alias).forEach { cert ->
-      chain.put(Base64.encodeToString(cert.encoded, Base64.NO_WRAP))
+  private fun applyServerTask(serverTaskJson: String) {
+    val task = JSONObject(serverTaskJson)
+    taskJson = serverTaskJson
+    direction = task.getString("tiltDirection")
+    tiltMinDeg = task.getDouble("tiltMinDeg")
+    tiltHoldMs = task.getLong("tiltHoldMs")
+    val patternJson = task.getJSONArray("buzzPatternMs")
+    buzzPatternMs = LongArray(patternJson.length()) { patternJson.getLong(it) }
+    runOnUiThread {
+      if (state == RunState.PREPARING) showTilt()
     }
-    val attestationResponse = postJson("/api/attestation", JSONObject()
-      .put("challengeId", challengeId)
-      .put("certificateChain", chain))
-    return PreparedAttestation(challengeId, alias, attestationResponse)
   }
 
   private fun signPayload(alias: String, bytes: ByteArray): ByteArray {
@@ -432,6 +489,9 @@ class MainActivity : Activity(), SensorEventListener {
     arr.put(event.values[0].toDouble())
     arr.put(event.values.getOrNull(1)?.toDouble() ?: 0.0)
     arr.put(event.values.getOrNull(2)?.toDouble() ?: 0.0)
+    if (event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR || event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+      arr.put(event.values.getOrNull(3)?.toDouble() ?: 0.0)
+    }
     samples.add(arr.toString())
   }
 
@@ -466,10 +526,10 @@ class MainActivity : Activity(), SensorEventListener {
       progress = 0.0
     }
     tiltPeakDeg = max(tiltPeakDeg, progress)
-    tiltProgress?.progress = min(100, ((progress / TILT_THRESHOLD_DEG) * 100).toInt())
-    if (progress >= TILT_THRESHOLD_DEG) {
+    tiltProgress?.progress = min(100, ((progress / tiltMinDeg) * 100).toInt())
+    if (progress >= tiltMinDeg) {
       if (tiltAboveSinceNs == null) tiltAboveSinceNs = event.timestamp
-      if ((event.timestamp - tiltAboveSinceNs!!) / 1_000_000 >= TILT_HOLD_MS) finishTilt()
+      if ((event.timestamp - tiltAboveSinceNs!!) / 1_000_000 >= tiltHoldMs) finishTilt()
     } else {
       tiltAboveSinceNs = null
     }
