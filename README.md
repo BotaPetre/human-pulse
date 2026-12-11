@@ -1,2 +1,24 @@
-# human-pulse
-Open-source library that estimates the likelihood that a human is present, using device sensors and on-device interaction challenges.
+# HumanPulse™
+
+HumanPulse is an open-source library that estimates the likelihood that a
+human is present, using device sensors and actions performed on the device
+(for example tilt, touch and vibration response). It returns a score and a
+short-lived result that a website or app verifies on its own backend.
+
+HumanPulse provides evidence, not proof. It raises the cost of automated
+interaction by scripts, headless browsers, virtual machines and AI agents. It
+cannot prove that a human is present, and it cannot prove that two accounts
+belong to different people.
+
+**Status:** early research. Not ready for production use.
+
+## License
+
+The source code is licensed under the [Apache License 2.0](LICENSE). See
+[NOTICE](NOTICE).
+
+## Trademarks
+
+"HumanPulse" and "Human Pulse" are trademarks of BotaPetre and are not
+covered by the code license. Forks and modified versions must use a different
+name. See [TRADEMARKS.md](TRADEMARKS.md).
