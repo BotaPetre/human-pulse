@@ -2,9 +2,9 @@
 
 A single browser page that runs one test and records everything:
 
-1. **Tilt** the phone in a random direction. "Hold your phone steady" shows
-   with a 1 s countdown ring; the starting position is recorded and the arrow
-   appears exactly when the ring completes.
+1. **Tilt** the phone in a random direction. The arrow shows immediately; the
+   tilt counts from the furthest point you reach in the opposite direction,
+   so starting from an already-tilted position doesn't matter.
 2. **Tap the strawberry** at a random spot on the screen.
 3. **Put the phone flat on a table.** The app keeps recording and waits until
    the phone is flat and still for 0.7 s (brief noise under 0.1 s is
@@ -54,7 +54,7 @@ and vibration work without HTTPS. The dev server listens on your PC's
 Start each run with the phone in your hand, put it on a table when asked, and
 run the test about 10 times. Each run prints `[human-pulse] saved logs/<file>.json` in the terminal.
 If saving fails, the phone shows an error; check the terminal running Vite.
-The version (e.g. `v0.0.3`) shows on the start and result screens and is saved
+The version (e.g. `v0.0.4`) shows on the start and result screens and is saved
 in each log as `appVersion`.
 
 To debug, open `chrome://inspect` in Chrome on your PC to see the phone's
@@ -75,8 +75,10 @@ console.
   such as blur and visibility changes.
 - **Summary:** sample rates for every sensor stream.
 - **Features:** computed per run, for analysis:
-  - **Placement:** how long putting the phone down took, and the peak rotation
-    and acceleration while doing it.
+  - **Put-down:** whether the phone was put down or already lying flat
+    (`placement`), its tilt at the tap, peak rotation speed, estimated
+    downward speed, when it first went flat, the touch-down bump, when the hand
+    let go, and the small wiggles before that.
   - **Tilt:** reaction time, peak speed, number of speed peaks, wobble
     (reversals), overshoot, drift on the other axis, twist, tilting the wrong
     way first, and how well the orientation agrees with the gyroscope.

@@ -48,13 +48,6 @@ h2 { font-size: 1.4rem; font-weight: 600; }
 .arrow { font-size: 96px; line-height: 1; }
 .big { font-size: 1.7rem; }
 .version { opacity: 0.6; }
-.settle { position: relative; width: 128px; height: 128px; display: grid; place-items: center; }
-.settle-ring { position: absolute; inset: 0; transform: rotate(-90deg); }
-.settle-ring circle { fill: none; stroke-width: 3; }
-.settle-track { stroke: #262a33; }
-.settle-progress { stroke: var(--accent); stroke-linecap: round; stroke-dasharray: 151; stroke-dashoffset: 151; animation: settle-fill 1s linear forwards; }
-@keyframes settle-fill { to { stroke-dashoffset: 0; } }
-.settle-hand { font-size: 60px; line-height: 1; }
 .step-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; }
 .top { text-align: center; display: grid; gap: 8px; }
 

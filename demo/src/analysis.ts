@@ -226,3 +226,73 @@ export function tremorFeatures(motion: MotionSample[], start: number, end: numbe
     band7to13HzShare: r(Math.max(...centered.map((a) => bandRatio(a, hz, 7, 13) ?? 0)), 3),
   };
 }
+
+/** Put-down movement between the strawberry tap and the moment the phone was detected resting flat. */
+export function putDownFeatures(motion: MotionSample[], tapT: number, placedAt: number, holdMs: number) {
+  const pts: { t: number; flatDeg: number; gyro: number; jerk: number; up: number }[] = [];
+  let prev: MotionSample | null = null;
+  for (const m of motion) {
+    if (m.t < tapT - 50 || m.t > placedAt) continue;
+    const g = m.accG;
+    if (!g || g.x == null || g.y == null || g.z == null) continue;
+    const n = Math.hypot(g.x, g.y, g.z);
+    if (!n) continue;
+    const p = prev?.accG;
+    const a = m.acc;
+    pts.push({
+      t: m.t,
+      flatDeg: Math.acos(Math.max(-1, Math.min(1, g.z / n))) / DEG,
+      gyro: m.rot ? Math.hypot(m.rot.alpha ?? 0, m.rot.beta ?? 0, m.rot.gamma ?? 0) : 0,
+      jerk: p && p.x != null && p.y != null && p.z != null ? Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z) : 0,
+      up: a && a.x != null && a.y != null && a.z != null ? (a.x * g.x + a.y * g.y + a.z * g.z) / n : 0,
+    });
+    prev = m;
+  }
+  if (pts.length < 5) return { samples: pts.length, placement: null, error: "not enough motion samples" };
+  const rel = (t: number | null | undefined) => (t == null ? null : r(t - tapT, 1));
+  const after = pts.filter((p) => p.t >= tapT);
+  const heldTiltAtTapDeg = after[0].flatDeg;
+  const firstFlat = after.find((p) => p.flatDeg <= 10) ?? null;
+  const lowerEnd = firstFlat ? firstFlat.t + 300 : placedAt;
+  const lowering = after.filter((p) => p.t <= lowerEnd);
+  const peak = lowering.reduce((b, p) => (p.gyro > b.gyro ? p : b), lowering[0]);
+  const placement = heldTiltAtTapDeg >= 20 || peak.gyro >= 30 ? "put-down" : "already-flat";
+
+  const gs = smooth3(lowering.map((p) => p.gyro));
+  const gyroBursts = gs.filter((v, i) => i > 0 && i < gs.length - 1 && v > gs[i - 1] && v >= gs[i + 1] && v > 0.25 * peak.gyro && v > 20).length;
+
+  let v = 0;
+  let minV = 0;
+  for (let i = 1; i < lowering.length; i++) {
+    v += (lowering[i].up * (lowering[i].t - lowering[i - 1].t)) / 1000;
+    minV = Math.min(minV, v);
+  }
+
+  const quietFrom = placedAt - holdMs;
+  const moving = after.filter((p) => p.t < quietFrom && (p.gyro > 3 || p.jerk > 0.3));
+  const release = moving.length ? moving[moving.length - 1] : null;
+  const contactWin = after.filter((p) => firstFlat && p.t >= firstFlat.t - 100 && p.t <= (release?.t ?? quietFrom));
+  const touchdown = contactWin.length ? contactWin.reduce((b, p) => (p.jerk > b.jerk ? p : b), contactWin[0]) : null;
+  let wiggles = 0;
+  if (touchdown && release) {
+    const w = after.filter((p) => p.t > touchdown.t && p.t <= release.t);
+    for (let i = 1; i < w.length; i++) if (w[i].jerk > 0.3 && w[i - 1].jerk <= 0.3) wiggles++;
+  }
+
+  return {
+    samples: pts.length,
+    placement,
+    heldTiltAtTapDeg: r(heldTiltAtTapDeg, 1),
+    firstFlatMs: rel(firstFlat?.t),
+    peakGyroDegS: r(peak.gyro, 1),
+    peakGyroAtMs: rel(peak.t),
+    gyroBursts,
+    peakDownwardSpeedMS: r(-minV, 3),
+    touchdownMs: rel(touchdown?.t),
+    touchdownJerk: r(touchdown?.jerk, 2),
+    releaseMs: rel(release?.t),
+    wigglesBeforeRelease: wiggles,
+    peakLinearAcc: r(Math.max(...after.map((p) => Math.abs(p.up))), 2),
+    durationMs: r(placedAt - tapT, 1),
+  };
+}

@@ -1,14 +1,11 @@
 import "./style.css";
 import { Recorder, activation, rateStats, type MotionSample, type OrientationSample } from "./recorder";
-import { buzzFeatures, relativeRotation, sampleMatrix, tiltComponents, tiltFeatures, tremorFeatures, type Direction } from "./analysis";
+import { buzzFeatures, putDownFeatures, relativeRotation, sampleMatrix, tiltComponents, tiltFeatures, tremorFeatures, type Direction } from "./analysis";
 
 const TILT_THRESHOLD_DEG = 20;
 const TILT_HOLD_MS = 250;
 const POST_BUZZ_RECORD_MS = 1200;
 const NO_SENSOR_SKIP_MS = 3000;
-const SETTLE_MS = 1000;
-const SETTLE_WINDOW_MS = 200;
-const SETTLE_MAX_DEG = 2;
 const CHECK_DRAW_FALLBACK_MS = 1200;
 const PLACE_FLAT_MAX_DEG = 10;
 const PLACE_STILL_GYRO_DEG_S = 3;
@@ -173,25 +170,17 @@ function runTilt() {
   app.innerHTML = `
     <section class="screen center">
       <div class="step-label">Step 1 of 3</div>
-      <div class="settle" id="settle">
-        <svg class="settle-ring" viewBox="0 0 52 52" aria-hidden="true">
-          <circle class="settle-track" cx="26" cy="26" r="24" />
-          <circle class="settle-progress" cx="26" cy="26" r="24" />
-        </svg>
-        <span class="settle-hand">✋</span>
-      </div>
-      <div class="arrow hidden" id="arrow">${arrow}</div>
-      <h2 class="big" id="tilt-text">Hold your phone steady</h2>
-      <div class="meter hidden" id="meter"><div class="fill" id="fill"></div></div>
-      <p class="muted" id="tilt-status">The arrow appears in a moment</p>
+      <div class="arrow">${arrow}</div>
+      <h2 class="big">${text}</h2>
+      <div class="meter"><div class="fill" id="fill"></div></div>
       <button id="skip" class="ghost hidden">No tilt sensor found. Skip</button>
     </section>`;
   const fill = app.querySelector<HTMLElement>("#fill")!;
-  const status = app.querySelector<HTMLElement>("#tilt-status")!;
   const skip = app.querySelector<HTMLButtonElement>("#skip")!;
   const startedAt = now();
-  const settling: { t: number; mat: number[] }[] = [];
-  let baseline: { t: number; settled: boolean; spreadDeg: number; sample: OrientationSample; mat: number[] } | null = null;
+  let first: OrientationSample | null = null;
+  let baseline: { t: number; sample: OrientationSample; mat: number[] } | null = null;
+  let baselineShifts = 0;
   let aboveSince: number | null = null;
   let peak = 0;
   let done = false;
@@ -206,8 +195,17 @@ function runTilt() {
       thresholdDeg: TILT_THRESHOLD_DEG,
       holdMs: TILT_HOLD_MS,
       outcome,
-      method: "relative rotation in device frame from deviceorientation matrix",
-      baseline: baseline ? { t: baseline.t, settled: baseline.settled, spreadDeg: baseline.spreadDeg, settleMaxDeg: SETTLE_MAX_DEG, settleMs: Number((baseline.t - startedAt).toFixed(1)), sample: baseline.sample } : null,
+      method: "relative rotation in device frame from deviceorientation matrix; start point floats to the furthest point in the opposite direction",
+      firstSample: first,
+      baseline: baseline
+        ? {
+            t: baseline.t,
+            sinceShownMs: Number((baseline.t - startedAt).toFixed(1)),
+            shifts: baselineShifts,
+            shiftFromFirstDeg: first ? Number(Math.hypot(...relativeRotation(sampleMatrix(first)!, baseline.mat)).toFixed(2)) : null,
+            sample: baseline.sample,
+          }
+        : null,
       peakProgressDeg: Number(peak.toFixed(2)),
       reachedSample: sample ?? null,
       durationMs: Number((now() - startedAt).toFixed(1)),
@@ -224,23 +222,14 @@ function runTilt() {
   recorder.onOrientation = (s) => {
     const mat = sampleMatrix(s);
     if (!mat) return;
-    if (!baseline) {
-      settling.push({ t: s.t, mat });
-      const elapsed = s.t - startedAt;
-      const recent = settling.filter((p) => p.t >= s.t - SETTLE_WINDOW_MS);
-      const spread = Math.max(...recent.map((p) => Math.hypot(...relativeRotation(p.mat, mat))));
-      if (elapsed >= SETTLE_MS) {
-        const settled = recent[0].t <= s.t - SETTLE_WINDOW_MS * 0.8 && spread <= SETTLE_MAX_DEG;
-        baseline = { t: s.t, settled, spreadDeg: Number(spread.toFixed(2)), sample: s, mat };
-        app.querySelector("#settle")!.classList.add("hidden");
-        app.querySelector("#arrow")!.classList.remove("hidden");
-        app.querySelector("#tilt-text")!.textContent = text;
-        app.querySelector("#meter")!.classList.remove("hidden");
-        status.textContent = "Go!";
-      }
-      return;
+    first ??= s;
+    if (!baseline) baseline = { t: s.t, sample: s, mat };
+    let progress = tiltComponents(relativeRotation(baseline.mat, mat), direction).main;
+    if (progress < 0) {
+      baseline = { t: s.t, sample: s, mat };
+      baselineShifts++;
+      progress = 0;
     }
-    const progress = tiltComponents(relativeRotation(baseline.mat, mat), direction).main;
     peak = Math.max(peak, progress);
     fill.style.width = `${Math.max(0, Math.min(1, progress / TILT_THRESHOLD_DEG)) * 100}%`;
     if (progress >= TILT_THRESHOLD_DEG) {
@@ -349,6 +338,7 @@ function runPlace(tapT: number) {
       firstFlatMs: firstFlatAt == null ? null : Number((firstFlatAt - shownAt).toFixed(1)),
       flatDegAtPlaced: last ? Number(last.flatDeg.toFixed(2)) : null,
       gyroAtPlacedDegS: last?.gyro == null ? null : Number(last.gyro.toFixed(3)),
+      placement: putDownFeatures(recorder.motion, tapT, placedAt, PLACE_HOLD_MS).placement,
     };
     void runBuzzThenCheck(tapT, placedAt);
   };
@@ -379,19 +369,6 @@ function runPlace(tapT: number) {
     const progress = stillSince == null ? 0 : (m.t - stillSince) / PLACE_HOLD_MS;
     fill.style.width = `${Math.min(1, progress) * 100}%`;
     if (still && progress >= 1) finish("flat", { flatDeg, gyro });
-  };
-}
-
-function placementFeatures(tapT: number, placedAt: number) {
-  const m = recorder.motion.filter((s) => s.t >= tapT && s.t <= placedAt);
-  const gyro = m.map((s) => (s.rot ? Math.hypot(s.rot.alpha ?? 0, s.rot.beta ?? 0, s.rot.gamma ?? 0) : 0));
-  const lin = m.map((s) => (s.acc && s.acc.x != null && s.acc.y != null && s.acc.z != null ? Math.hypot(s.acc.x, s.acc.y, s.acc.z) : 0));
-  const r2 = (v: number) => Number(v.toFixed(3));
-  return {
-    samples: m.length,
-    durationMs: r2(placedAt - tapT),
-    peakGyroDegS: m.length ? r2(Math.max(...gyro)) : null,
-    peakLinearAcc: m.length ? r2(Math.max(...lin)) : null,
   };
 }
 
@@ -452,7 +429,7 @@ async function runBuzzThenCheck(tapT: number, placedAt: number) {
   const stillStart = Math.max(tapT, placedAt - PLACE_HOLD_MS);
   log.summary = summarize();
   log.features = {
-    place: placementFeatures(tapT, (log.place as { placedAt: number }).placedAt),
+    putDown: putDownFeatures(recorder.motion, tapT, placedAt, PLACE_HOLD_MS),
     tilt:
       log.tilt?.outcome === "reached" && (log.tilt.baseline as { t: number } | null)
         ? tiltFeatures({
