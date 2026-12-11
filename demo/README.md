@@ -2,15 +2,18 @@
 
 A single browser page that runs one test and records everything:
 
-1. **Tilt** the phone in a random direction. The arrow appears only once the
-   phone is held steady, so the starting position is recorded first.
+1. **Tilt** the phone in a random direction. "Hold your phone steady" shows
+   for at least 1.5 s with a countdown ring, and the arrow appears only once
+   the phone is steady, so the starting position is recorded first.
 2. **Tap the strawberry** at a random spot on the screen.
-3. A check mark draws and **"Verified"** appears. Keep holding the phone still:
-   this period is the "still" baseline.
-4. Once the check mark finishes drawing, a **random vibration pattern** plays
-   (two pulses of 0.4–0.6 s with a 0.25–0.4 s gap),
-   which doubles as haptic feedback, while the accelerometer records the
-   phone's response. Nothing is scored yet; this run only collects data.
+3. **Put the phone flat on a table.** The app keeps recording and waits until
+   the phone is flat and still for 1 s. After 10 s a "Skip" button appears if
+   you can't put it down.
+4. A check mark draws and **"Verified"** appears. Once the check mark finishes
+   drawing, a **random vibration pattern** plays (two pulses of 0.4–0.6 s with
+   a 0.25–0.4 s gap), which doubles as haptic feedback, while the
+   accelerometer records the phone's response on the table. Nothing is scored
+   yet; this run only collects data.
 
 Each run saves a detailed JSON log to `demo/logs/` on your PC, sent over the
 USB connection. Nothing leaves your machine, and nothing is hosted publicly.
@@ -48,8 +51,8 @@ phone. Chrome treats `localhost` as a secure context, so the motion sensors
 and vibration work without HTTPS. The dev server listens on your PC's
 `localhost` only, so other devices on your network can't reach it.
 
-Hold the phone in your hand, not flat on a table, and run the test about 10
-times. Each run prints `[human-pulse] saved logs/<file>.json` in the terminal.
+Start each run with the phone in your hand, put it on a table when asked, and
+run the test about 10 times. Each run prints `[human-pulse] saved logs/<file>.json` in the terminal.
 If saving fails, use **Download log** on the phone.
 
 To debug, open `chrome://inspect` in Chrome on your PC to see the phone's
@@ -70,6 +73,8 @@ console.
   such as blur and visibility changes.
 - **Summary:** sample rates for every sensor stream.
 - **Features:** computed per run, for analysis:
+  - **Placement:** how long putting the phone down took, and the peak rotation
+    and acceleration while doing it.
   - **Tilt:** reaction time, peak speed, number of speed peaks, wobble
     (reversals), overshoot, drift on the other axis, twist, tilting the wrong
     way first, and how well the orientation agrees with the gyroscope.

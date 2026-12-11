@@ -105,11 +105,12 @@ export class Recorder {
   private listeners: [EventTarget, string, EventListener][] = [];
   isTarget: (el: EventTarget | null) => boolean = () => false;
   onOrientation: ((s: OrientationSample) => void) | null = null;
+  onMotion: ((s: MotionSample) => void) | null = null;
 
   start(): void {
     this.on(window, "devicemotion", (e) => {
       const m = e as DeviceMotionEvent;
-      this.motion.push({
+      const s: MotionSample = {
         t: round(now(), 3)!,
         eventTs: round(m.timeStamp, 3)!,
         interval: m.interval,
@@ -118,7 +119,9 @@ export class Recorder {
         rot: m.rotationRate
           ? { alpha: round(m.rotationRate.alpha), beta: round(m.rotationRate.beta), gamma: round(m.rotationRate.gamma) }
           : null,
-      });
+      };
+      this.motion.push(s);
+      this.onMotion?.(s);
     });
     this.on(window, "deviceorientation", (e) => {
       const o = e as DeviceOrientationEvent;

@@ -1,17 +1,22 @@
 import "./style.css";
-import { Recorder, activation, rateStats, type OrientationSample } from "./recorder";
+import { Recorder, activation, rateStats, type MotionSample, type OrientationSample } from "./recorder";
 import { buzzFeatures, relativeRotation, sampleMatrix, tiltComponents, tiltFeatures, tremorFeatures, type Direction } from "./analysis";
 
 const TILT_THRESHOLD_DEG = 20;
 const TILT_HOLD_MS = 250;
 const POST_BUZZ_RECORD_MS = 1200;
 const NO_SENSOR_SKIP_MS = 3000;
-const SETTLE_MIN_MS = 300;
-const SETTLE_MAX_MS = 1200;
+const SETTLE_MIN_MS = 1500;
+const SETTLE_MAX_MS = 3000;
 const SETTLE_WINDOW_MS = 200;
 const SETTLE_MAX_DEG = 2;
 const TAP_JOLT_MS = 300;
 const CHECK_DRAW_FALLBACK_MS = 1200;
+const PLACE_FLAT_MAX_DEG = 10;
+const PLACE_STILL_GYRO_DEG_S = 3;
+const PLACE_STILL_ACC_DELTA = 0.3;
+const PLACE_HOLD_MS = 1000;
+const PLACE_SKIP_MS = 10000;
 
 const app = document.querySelector<HTMLElement>("#app")!;
 const rand = (min: number, max: number) => min + Math.random() * (max - min);
@@ -37,6 +42,7 @@ interface RunLog {
   steps: { name: string; startT: number; endT?: number; detail?: unknown }[];
   tilt?: Record<string, unknown>;
   tap?: Record<string, unknown>;
+  place?: Record<string, unknown>;
   vibration?: Record<string, unknown>;
   result?: Record<string, unknown>;
   summary?: Record<string, unknown>;
@@ -130,9 +136,9 @@ function renderIntro() {
     <section class="screen center">
       <div class="logo">🍓</div>
       <h1>HumanPulse demo</h1>
-      <p class="muted">Tilt, tap the strawberry, feel the buzz. Every run saves a detailed log to your PC.</p>
+      <p class="muted">Tilt, tap the strawberry, put the phone on a table, feel the buzz. Every run saves a detailed log to your PC.</p>
       <button id="start" class="primary">Start</button>
-      <p class="muted small">Hold the phone in your hand, not on a table.</p>
+      <p class="muted small">Start with the phone in your hand. You'll need a table nearby for the last step.</p>
     </section>`;
   app.querySelector("#start")!.addEventListener("click", (e) => void start(e as MouseEvent), { once: true });
 }
@@ -163,11 +169,18 @@ function runTilt() {
   const { arrow, text } = TILT_TEXT[direction];
   app.innerHTML = `
     <section class="screen center">
-      <div class="step-label">Step 1 of 2</div>
-      <div class="arrow" id="arrow">✋</div>
-      <h2 id="tilt-text">Hold your phone steady…</h2>
+      <div class="step-label">Step 1 of 3</div>
+      <div class="settle" id="settle">
+        <svg class="settle-ring" viewBox="0 0 52 52" aria-hidden="true">
+          <circle class="settle-track" cx="26" cy="26" r="24" />
+          <circle class="settle-progress" cx="26" cy="26" r="24" />
+        </svg>
+        <span class="settle-hand">✋</span>
+      </div>
+      <div class="arrow hidden" id="arrow">${arrow}</div>
+      <h2 class="big" id="tilt-text">Hold your phone steady</h2>
       <div class="meter hidden" id="meter"><div class="fill" id="fill"></div></div>
-      <p class="muted small" id="tilt-status">Waiting for the phone to settle</p>
+      <p class="muted" id="tilt-status">The arrow appears in a moment</p>
       <button id="skip" class="ghost hidden">No tilt sensor found. Skip</button>
     </section>`;
   const fill = app.querySelector<HTMLElement>("#fill")!;
@@ -216,7 +229,8 @@ function runTilt() {
       const settled = elapsed >= SETTLE_MIN_MS && recent[0].t <= s.t - SETTLE_WINDOW_MS * 0.8 && spread <= SETTLE_MAX_DEG;
       if (settled || elapsed >= SETTLE_MAX_MS) {
         baseline = { t: s.t, settled, sample: s, mat };
-        app.querySelector("#arrow")!.textContent = arrow;
+        app.querySelector("#settle")!.classList.add("hidden");
+        app.querySelector("#arrow")!.classList.remove("hidden");
         app.querySelector("#tilt-text")!.textContent = text;
         app.querySelector("#meter")!.classList.remove("hidden");
         status.textContent = "Go!";
@@ -244,7 +258,7 @@ function runTap() {
   app.innerHTML = `
     <section class="screen">
       <div class="top">
-        <div class="step-label">Step 2 of 2</div>
+        <div class="step-label">Step 2 of 3</div>
         <h2>Tap the strawberry</h2>
       </div>
       <button id="berry" class="berry" aria-label="Strawberry">🍓</button>
@@ -290,8 +304,92 @@ function runTap() {
       pointerType: e.pointerType,
       activation: activation(),
     };
-    void runCheckThenBuzz(tapT);
+    runPlace(tapT);
   });
+}
+
+function runPlace(tapT: number) {
+  step("place");
+  app.innerHTML = `
+    <section class="screen center">
+      <div class="step-label">Step 3 of 3</div>
+      <div class="arrow">📱</div>
+      <h2 class="big">Put your phone flat on a table</h2>
+      <div class="meter"><div class="fill" id="fill"></div></div>
+      <p class="muted" id="place-status">Waiting until it's flat and still…</p>
+      <button id="skip" class="ghost hidden">Can't put it down? Skip</button>
+    </section>`;
+  const fill = app.querySelector<HTMLElement>("#fill")!;
+  const status = app.querySelector<HTMLElement>("#place-status")!;
+  const skip = app.querySelector<HTMLButtonElement>("#skip")!;
+  const shownAt = now();
+  let prev: MotionSample | null = null;
+  let stillSince: number | null = null;
+  let firstFlatAt: number | null = null;
+  let done = false;
+
+  const finish = (outcome: "flat" | "skipped", last?: { flatDeg: number; gyro: number | null }) => {
+    if (done) return;
+    done = true;
+    recorder.onMotion = null;
+    clearTimeout(skipTimer);
+    const placedAt = now();
+    log.place = {
+      outcome,
+      flatMaxDeg: PLACE_FLAT_MAX_DEG,
+      stillGyroDegS: PLACE_STILL_GYRO_DEG_S,
+      stillAccDelta: PLACE_STILL_ACC_DELTA,
+      holdMs: PLACE_HOLD_MS,
+      placedAt,
+      tapToPlacedMs: Number((placedAt - tapT).toFixed(1)),
+      firstFlatMs: firstFlatAt == null ? null : Number((firstFlatAt - shownAt).toFixed(1)),
+      flatDegAtPlaced: last ? Number(last.flatDeg.toFixed(2)) : null,
+      gyroAtPlacedDegS: last?.gyro == null ? null : Number(last.gyro.toFixed(3)),
+    };
+    void runCheckThenBuzz(tapT, outcome);
+  };
+
+  const skipTimer = setTimeout(() => skip.classList.remove("hidden"), PLACE_SKIP_MS);
+  skip.addEventListener("click", () => finish("skipped"), { once: true });
+
+  recorder.onMotion = (m) => {
+    const g = m.accG;
+    const p = prev?.accG;
+    prev = m;
+    if (!g || g.x == null || g.y == null || g.z == null) return;
+    const norm = Math.hypot(g.x, g.y, g.z);
+    if (!norm) return;
+    const flatDeg = Math.acos(Math.max(-1, Math.min(1, g.z / norm))) / (Math.PI / 180);
+    const gyro = m.rot ? Math.hypot(m.rot.alpha ?? 0, m.rot.beta ?? 0, m.rot.gamma ?? 0) : null;
+    const delta = p && p.x != null && p.y != null && p.z != null ? Math.hypot(g.x - p.x, g.y - p.y, g.z - p.z) : Infinity;
+    const flat = flatDeg <= PLACE_FLAT_MAX_DEG;
+    if (flat) firstFlatAt ??= m.t;
+    const still = flat && (gyro == null || gyro <= PLACE_STILL_GYRO_DEG_S) && delta <= PLACE_STILL_ACC_DELTA;
+    if (still) {
+      stillSince ??= m.t;
+      const progress = (m.t - stillSince) / PLACE_HOLD_MS;
+      fill.style.width = `${Math.min(1, progress) * 100}%`;
+      status.textContent = "Keep it still…";
+      if (progress >= 1) finish("flat", { flatDeg, gyro });
+    } else {
+      stillSince = null;
+      fill.style.width = "0%";
+      status.textContent = flat ? "Waiting until it's still…" : "Waiting until it's flat and still…";
+    }
+  };
+}
+
+function placementFeatures(tapT: number, placedAt: number) {
+  const m = recorder.motion.filter((s) => s.t >= tapT && s.t <= placedAt);
+  const gyro = m.map((s) => (s.rot ? Math.hypot(s.rot.alpha ?? 0, s.rot.beta ?? 0, s.rot.gamma ?? 0) : 0));
+  const lin = m.map((s) => (s.acc && s.acc.x != null && s.acc.y != null && s.acc.z != null ? Math.hypot(s.acc.x, s.acc.y, s.acc.z) : 0));
+  const r2 = (v: number) => Number(v.toFixed(3));
+  return {
+    samples: m.length,
+    durationMs: r2(placedAt - tapT),
+    peakGyroDegS: m.length ? r2(Math.max(...gyro)) : null,
+    peakLinearAcc: m.length ? r2(Math.max(...lin)) : null,
+  };
 }
 
 function waitForCheckDrawn(mark: Element): Promise<"animationend" | "timeout"> {
@@ -308,8 +406,9 @@ function waitForCheckDrawn(mark: Element): Promise<"animationend" | "timeout"> {
   });
 }
 
-async function runCheckThenBuzz(tapT: number) {
+async function runCheckThenBuzz(tapT: number, placed: "flat" | "skipped") {
   step("check");
+  const checkStart = now();
   log.result = { outcome: "verified", note: "Demo only: data is recorded, nothing is scored yet." };
   app.innerHTML = `
     <section class="screen center">
@@ -318,7 +417,7 @@ async function runCheckThenBuzz(tapT: number) {
         <path class="check-mark" d="M14 27 L22.5 35.5 L39 17" />
       </svg>
       <h1 class="verified">Verified</h1>
-      <p class="muted small" id="phase">Hold still…</p>
+      <p class="muted small" id="phase">${placed === "flat" ? "Leave it on the table…" : "Hold still…"}</p>
       <div id="details" class="details hidden">
         <dl class="stats" id="stats"></dl>
         <p class="muted small" id="save-status">Saving log to your PC…</p>
@@ -341,9 +440,10 @@ async function runCheckThenBuzz(tapT: number) {
   log.vibration.recordUntil = now();
 
   step("done");
-  const stillStart = tapT + TAP_JOLT_MS;
+  const stillStart = checkStart + TAP_JOLT_MS;
   log.summary = summarize();
   log.features = {
+    place: placementFeatures(tapT, (log.place as { placedAt: number }).placedAt),
     tilt:
       log.tilt?.outcome === "reached" && (log.tilt.baseline as { t: number } | null)
         ? tiltFeatures({
@@ -384,7 +484,9 @@ function showDetails() {
   const fmt = (v: number | null | undefined, unit: string) => (v == null ? "n/a" : `${v}${unit}`);
   app.querySelector("#stats")!.innerHTML = `
     <dt>Motion sample rate</dt><dd>${fmt(s.deviceMotion.meanHz, " Hz")}</dd>
+    <dt>On table</dt><dd>${log.place?.outcome === "flat" ? "yes" : "skipped"}</dd>
     <dt>Buzz vs still</dt><dd>${fmt(f.buzz.onToStill, "×")}</dd>
+    <dt>Buzz pattern match</dt><dd>${fmt(f.buzz.patternMatch.r, "")}</dd>
     <dt>Tilt overshoot</dt><dd>${fmt(tilt?.overshootDeg, "°")}</dd>
     <dt>Tilt side drift</dt><dd>${fmt(tilt?.offAxisMaxDeg, "°")}</dd>`;
   app.querySelector("#phase")!.textContent = "Demo only: nothing is scored yet.";
