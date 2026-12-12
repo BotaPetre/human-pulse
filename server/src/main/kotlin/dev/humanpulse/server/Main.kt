@@ -173,8 +173,14 @@ class VerifierService {
         }
         if (result.securityLevel == SecurityLevel.SOFTWARE) {
           403 to error("software-backed attestation rejected")
-        } else if (result.verifiedBootState != VerifiedBootState.VERIFIED || !result.deviceLocked) {
-          403 to error("device boot state rejected: verifiedBootState=${result.verifiedBootState}, deviceLocked=${result.deviceLocked}")
+        } else if (!result.deviceLocked) {
+          val reason = "bootloader unlocked: deviceLocked=false"
+          saveRejection(challengeId, reason, request, summary)
+          403 to error(reason)
+        } else if (result.verifiedBootState != VerifiedBootState.VERIFIED) {
+          val reason = "verified boot state rejected: verifiedBootState=${result.verifiedBootState}"
+          saveRejection(challengeId, reason, request, summary)
+          403 to error(reason)
         } else {
           state.publicKey = result.publicKey
           state.attestationSummary = summary
