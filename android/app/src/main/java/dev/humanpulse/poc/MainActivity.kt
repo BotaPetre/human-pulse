@@ -54,6 +54,7 @@ private const val PLACE_STILL_GYRO_DEG_S = 3.0
 private const val PLACE_STILL_ACC_DELTA = 0.3
 private const val PLACE_HOLD_MS = 700L
 private const val POST_BUZZ_RECORD_MS = 1200L
+private const val PLACE_INSTRUCTION_VISIBLE_MS = 1500L
 
 data class PreparedAttestation(
   val challengeId: String,
@@ -341,6 +342,12 @@ class MainActivity : Activity(), SensorEventListener {
     layout.addView(progress)
     layout.addView(muted(if (placementOrientation == "faceDown") "Screen facing the table. Leave it there until it finishes." else "Leave it there until it finishes."))
     root.addView(layout)
+    root.postDelayed({
+      if (state == RunState.PLACE) {
+        dimScreenForPlacement()
+        root.removeAllViews()
+      }
+    }, PLACE_INSTRUCTION_VISIBLE_MS)
   }
 
   private fun finishPlace() {
