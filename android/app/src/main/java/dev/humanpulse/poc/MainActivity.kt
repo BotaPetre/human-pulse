@@ -793,7 +793,7 @@ class MainActivity : Activity(), SensorEventListener {
     root.removeAllViews()
     val layout = column()
     layout.addView(text(if (ok) "✓ Verified locally" else "✗ Verification failed", 28f, if (ok) Color.rgb(46, 204, 113) else Color.rgb(255, 77, 109)))
-    layout.addView(muted(if (ok) "Server accepted the hardware-attested signature." else detail, 14f))
+    layout.addView(if (ok) text(detail, 22f) else muted(detail, 14f))
     layout.addView(button("Run again") { showIntro() })
     root.addView(layout)
   }
