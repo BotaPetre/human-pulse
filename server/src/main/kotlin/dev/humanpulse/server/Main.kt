@@ -125,16 +125,18 @@ class VerifierService {
 
   private fun newTask(): JsonObject {
     val directions = listOf("left", "right", "forward", "back")
-    val buzzPattern = JsonArray().apply {
-      add(400 + random.nextInt(201))
-      add(250 + random.nextInt(151))
-      add(400 + random.nextInt(201))
+    val buzzPattern = JsonArray()
+    val pulseCount = 4 + random.nextInt(2)
+    for (pulse in 0 until pulseCount) {
+      buzzPattern.add(70 + random.nextInt(101))
+      if (pulse != pulseCount - 1) buzzPattern.add(180 + random.nextInt(141))
     }
     return JsonObject().apply {
-      addProperty("version", 1)
+      addProperty("version", 2)
       addProperty("tiltDirection", directions[random.nextInt(directions.size)])
       addProperty("tiltMinDeg", 22 + random.nextInt(9))
       addProperty("tiltHoldMs", 220 + random.nextInt(131))
+      addProperty("placementOrientation", "faceDown")
       add("buzzPatternMs", buzzPattern)
       addProperty("maxRunMs", 30_000)
     }
@@ -223,7 +225,10 @@ class VerifierService {
     } catch (e: Exception) {
       return 500 to error("signature verification error: ${e.message}")
     }
-    if (!valid) return 403 to error("signature verification failed")
+    if (!valid) {
+      saveRejection(challengeId, "signature verification failed", request)
+      return 403 to error("signature verification failed")
+    }
 
     val payload = try {
       JsonParser.parseString(payloadJson).asJsonObject
@@ -234,12 +239,14 @@ class VerifierService {
       return 403 to error("payload challengeId mismatch")
     }
     if (payload.get("taskJson")?.asString != state.taskJson) {
+      saveRejection(challengeId, "server task binding mismatch", request)
       return 403 to error("server task binding mismatch")
     }
 
     val consistency = evaluatePhysicalConsistency(payload, state.taskJson)
     if (!consistency.get("ok").asBoolean) {
       val failures = consistency.getAsJsonArray("failures").joinToString("; ") { it.asString }
+      saveRejection(challengeId, "physical consistency failed: $failures", request, consistency)
       return 403 to error("physical consistency failed: $failures")
     }
 
@@ -255,11 +262,29 @@ class VerifierService {
     }
   }
 
+  private fun saveRejection(challengeId: String, reason: String, request: JsonObject, details: JsonObject? = null) {
+    try {
+      val logDir = Path.of("logs")
+      Files.createDirectories(logDir)
+      val record = JsonObject().apply {
+        addProperty("schema", "human-pulse-attestation-rejection/1")
+        addProperty("receivedAt", Instant.now().toString())
+        addProperty("challengeId", challengeId)
+        addProperty("reason", reason)
+        if (details != null) add("details", details)
+        add("request", request)
+      }
+      val timestamp = Instant.now().toString().replace(":", "-")
+      Files.writeString(logDir.resolve("$timestamp-$challengeId-rejected.json"), prettyGson.toJson(record), StandardCharsets.UTF_8)
+    } catch (_: Exception) {
+    }
+  }
+
   private fun saveRun(challengeId: String, request: JsonObject, state: ChallengeState, consistency: JsonObject): Path {
     val logDir = Path.of("logs")
     Files.createDirectories(logDir)
     val record = JsonObject().apply {
-      addProperty("schema", "human-pulse-attestation-poc/2")
+      addProperty("schema", "human-pulse-attestation-poc/3")
       addProperty("receivedAt", Instant.now().toString())
       addProperty("challengeId", challengeId)
       add("attestation", state.attestationSummary)
@@ -317,6 +342,7 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
   val expectedDirection = task.get("tiltDirection")?.asString.orEmpty()
   val expectedTiltMinDeg = task.get("tiltMinDeg")?.asDouble ?: 0.0
   val expectedBuzzPattern = task.getAsJsonArray("buzzPatternMs")?.map { it.asLong } ?: emptyList()
+  val expectedPlacementOrientation = task.get("placementOrientation")?.asString ?: "faceUp"
 
   val events = payload.getAsJsonArray("events")?.mapNotNull {
     if (it.isJsonObject) it.asJsonObject else null
@@ -339,7 +365,7 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
     placedT - tapT >= 250.0 &&
     buzzT - placedT <= 500.0 &&
     buzzT <= (task.get("maxRunMs")?.asDouble ?: 30_000.0)
-  check("event-order-and-timing", 15, timingOk, critical = true, timingDetail)
+  check("event-order-and-timing", 10, timingOk, critical = true, timingDetail)
 
   val samples = parseSamples(payload)
   val runObj = payload.getAsJsonObject("run")
@@ -375,7 +401,7 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
   }
   check(
     "server-buzz-pattern",
-    10,
+    5,
     actualBuzzPattern == expectedBuzzPattern,
     critical = true,
     "expected=$expectedBuzzPattern actual=$actualBuzzPattern",
@@ -387,7 +413,7 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
   addMetric("sampleDurationMs", sampleDuration)
   check(
     "sensor-coverage",
-    10,
+    5,
     samples.size >= 400 &&
       sampleDuration >= 1500.0 &&
       "accelerometer" in sampleTypes &&
@@ -398,7 +424,7 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
   )
 
   if (placedT != null) {
-    val placement = evaluatePlacement(samples, placedT)
+    val placement = evaluatePlacement(samples, placedT, expectedPlacementOrientation)
     placement.entrySet().forEach { (key, value) -> metrics.add(key, value) }
     check(
       "physical-placement",
@@ -411,7 +437,7 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
     check("physical-placement", 20, false, critical = true, "missing placed event")
   }
 
-  if (buzzT != null && expectedBuzzPattern.size == 3) {
+  if (buzzT != null && expectedBuzzPattern.size >= 3) {
     val buzz = evaluateBuzzResponse(samples, buzzT, expectedBuzzPattern)
     buzz.entrySet().forEach { (key, value) -> metrics.add(key, value) }
     check(
@@ -424,6 +450,50 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
   } else {
     check("vibration-coupling", 30, false, critical = true, "missing buzz event or invalid pattern")
   }
+
+  if (placedT != null && expectedPlacementOrientation == "faceDown") {
+    val environment = evaluateFaceDownEnvironment(samples, placedT)
+    environment.entrySet().forEach { (key, value) ->
+      if (key != "passed" && key != "detail") metrics.add("faceDown" + key.replaceFirstChar { it.uppercase() }, value)
+    }
+    check(
+      "face-down-environment",
+      5,
+      environment.get("passed").asBoolean,
+      critical = false,
+      environment.get("detail").asString,
+    )
+  } else {
+    check("face-down-environment", 5, false, critical = false, "face-down placement not requested or missing placed event")
+  }
+
+  if (tapT != null) {
+    val tapMotion = evaluateTapMotion(samples, tapT)
+    tapMotion.entrySet().forEach { (key, value) ->
+      if (key != "passed" && key != "detail") metrics.add("tap" + key.replaceFirstChar { it.uppercase() }, value)
+    }
+    check(
+      "tap-physical-transient",
+      5,
+      tapMotion.get("passed").asBoolean,
+      critical = false,
+      tapMotion.get("detail").asString,
+    )
+  } else {
+    check("tap-physical-transient", 5, false, critical = false, "missing tap event")
+  }
+
+  val touch = evaluateTouchEvents(payload)
+  touch.entrySet().forEach { (key, value) ->
+    if (key != "passed" && key != "detail") metrics.add("touch" + key.replaceFirstChar { it.uppercase() }, value)
+  }
+  check(
+    "touch-contact-metadata",
+    5,
+    touch.get("passed").asBoolean,
+    critical = false,
+    touch.get("detail").asString,
+  )
 
   failureMessages.forEach { failuresArray.add(it) }
   val ok = failureMessages.isEmpty() && score >= 80
@@ -534,13 +604,16 @@ private fun relativeRotation(from: DoubleArray, to: DoubleArray): DoubleArray {
   )
 }
 
-private fun evaluatePlacement(samples: List<SensorSample>, placedT: Double): JsonObject {
+private fun evaluatePlacement(samples: List<SensorSample>, placedT: Double, orientation: String): JsonObject {
   val gravityRows = samples.filter {
     it.type == "gravity" && it.tMs >= placedT && it.tMs <= placedT + 500.0
   }
   val flatnessValues = gravityRows.mapNotNull {
     val norm = sqrt(it.x * it.x + it.y * it.y + it.z * it.z)
-    if (norm > 0.0) acos(max(-1.0, min(1.0, it.z / norm))) * 180.0 / Math.PI else null
+    if (norm > 0.0) {
+      val screenUpAngle = acos(max(-1.0, min(1.0, it.z / norm))) * 180.0 / Math.PI
+      if (orientation == "faceDown") 180.0 - screenUpAngle else screenUpAngle
+    } else null
   }
   val averageFlatness = if (flatnessValues.isEmpty()) 180.0 else flatnessValues.average()
 
@@ -559,9 +632,101 @@ private fun evaluatePlacement(samples: List<SensorSample>, placedT: Double): Jso
   val passed = flatnessValues.size >= 5 && gyroRows.size >= 5 && averageFlatness <= 12.0 && gyroRms <= 6.0
   return JsonObject().apply {
     addProperty("passed", passed)
+    addProperty("placementOrientation", orientation)
     addProperty("averagePostPlacementFlatnessDeg", averageFlatness)
     addProperty("prePlacementGyroRmsDegS", gyroRms)
-    addProperty("detail", "flatnessDeg=$averageFlatness gyroRmsDegS=$gyroRms gravitySamples=${flatnessValues.size} gyroSamples=${gyroRows.size}")
+    addProperty("detail", "orientation=$orientation flatnessDeg=$averageFlatness gyroRmsDegS=$gyroRms gravitySamples=${flatnessValues.size} gyroSamples=${gyroRows.size}")
+  }
+}
+
+private fun evaluateFaceDownEnvironment(samples: List<SensorSample>, placedT: Double): JsonObject {
+  val lightRows = samples.filter { it.type == "light" }.sortedBy { it.tMs }
+  val preLightRows = lightRows.filter { it.tMs <= placedT - 100.0 }
+  val postLightRows = lightRows.filter { it.tMs >= placedT + 100.0 }
+  val preLuxValues = preLightRows.map { it.x }
+  val preLux = if (preLuxValues.isEmpty()) Double.NaN else preLuxValues.average()
+  val finalLux = when {
+    postLightRows.isNotEmpty() -> postLightRows.map { it.x }.average()
+    lightRows.isNotEmpty() -> lightRows.last().x
+    else -> Double.NaN
+  }
+  val lightDropped = !preLux.isNaN() && !finalLux.isNaN() && preLux >= 4.0 &&
+    finalLux <= max(1.0, preLux * 0.3)
+
+  val proximityRows = samples.filter { it.type == "proximity" && it.tMs >= placedT && it.tMs <= placedT + 1000.0 }
+  val proximityNearFraction = if (proximityRows.isEmpty()) 0.0 else proximityRows.count { it.x <= 1.0 }.toDouble() / proximityRows.size
+  val proximityNear = proximityRows.isNotEmpty() && proximityNearFraction >= 0.5
+  val passed = proximityNear || lightDropped
+
+  return JsonObject().apply {
+    addProperty("passed", passed)
+    addProperty("preLux", preLux)
+    addProperty("postLux", finalLux)
+    addProperty("lightDropped", lightDropped)
+    addProperty("proximityNear", proximityNear)
+    addProperty("proximityNearFraction", proximityNearFraction)
+    addProperty("lightSampleCount", lightRows.size)
+    addProperty("detail", "preLux=$preLux finalLux=$finalLux lightDropped=$lightDropped proximityNear=$proximityNear proximityFraction=$proximityNearFraction lightSamples=${lightRows.size} proximitySamples=${proximityRows.size}")
+  }
+}
+
+private fun evaluateTapMotion(samples: List<SensorSample>, tapT: Double): JsonObject {
+  val linear = samples.filter { it.type == "linearAcceleration" }
+  val source = if (linear.isNotEmpty()) linear else samples.filter { it.type == "accelerometer" }
+
+  fun maxSampleDelta(startOffset: Double, endOffset: Double): Pair<Double, Int> {
+    val rows = source.filter { it.tMs >= tapT + startOffset && it.tMs <= tapT + endOffset }.sortedBy { it.tMs }
+    if (rows.size < 3) return 0.0 to rows.size
+    var maxDelta = 0.0
+    for (index in 1 until rows.size) {
+      val previous = rows[index - 1]
+      val current = rows[index]
+      val dx = current.x - previous.x
+      val dy = current.y - previous.y
+      val dz = current.z - previous.z
+      maxDelta = max(maxDelta, sqrt(dx * dx + dy * dy + dz * dz))
+    }
+    return maxDelta to rows.size
+  }
+
+  val pre = maxSampleDelta(-500.0, -120.0)
+  val transient = maxSampleDelta(-100.0, 180.0)
+  val ratio = transient.first / max(pre.first, 0.05)
+  val passed = pre.second >= 5 && transient.second >= 5 && ratio >= 1.5 && transient.first >= 0.2
+  return JsonObject().apply {
+    addProperty("passed", passed)
+    addProperty("preTapMaxDelta", pre.first)
+    addProperty("tapTransientMaxDelta", transient.first)
+    addProperty("tapTransientRatio", ratio)
+    addProperty("detail", "maxDeltaRatio=$ratio preMaxDelta=${pre.first} transientMaxDelta=${transient.first} samples=${pre.second}/${transient.second}")
+  }
+}
+
+private fun evaluateTouchEvents(payload: JsonObject): JsonObject {
+  val touches = payload.getAsJsonArray("touchEvents")?.mapNotNull {
+    if (it.isJsonObject) it.asJsonObject else null
+  } ?: emptyList()
+  val down = touches.firstOrNull { it.get("name")?.asString == "down" }
+  val up = touches.firstOrNull { it.get("name")?.asString == "up" && (down == null || it.get("tMs").asDouble >= down.get("tMs").asDouble) }
+  val duration = if (down != null && up != null) up.get("tMs").asDouble - down.get("tMs").asDouble else -1.0
+  val maxSize = touches.mapNotNull { it.get("size")?.asDouble }.maxOrNull() ?: 0.0
+  val maxTouchMajor = touches.mapNotNull { it.get("touchMajor")?.asDouble }.maxOrNull() ?: 0.0
+  val pressures = touches.mapNotNull { it.get("pressure")?.asDouble }
+  val maxPressure = pressures.maxOrNull() ?: 0.0
+  val moveCount = touches.count { it.get("name")?.asString == "move" }
+  val toolType = down?.get("toolType")?.asInt ?: -1
+  val contactAreaPresent = maxSize > 0.0 || maxTouchMajor > 0.0
+  val passed = down != null && up != null && duration >= 20.0 && duration <= 900.0 && contactAreaPresent && toolType == 1
+
+  return JsonObject().apply {
+    addProperty("passed", passed)
+    addProperty("touchDurationMs", duration)
+    addProperty("maxTouchSize", maxSize)
+    addProperty("maxTouchMajor", maxTouchMajor)
+    addProperty("maxTouchPressure", maxPressure)
+    addProperty("touchMoveCount", moveCount)
+    addProperty("touchToolType", toolType)
+    addProperty("detail", "durationMs=$duration maxSize=$maxSize touchMajor=$maxTouchMajor pressure=$maxPressure moves=$moveCount toolType=$toolType events=${touches.size}")
   }
 }
 
@@ -571,7 +736,7 @@ private fun evaluateBuzzResponse(samples: List<SensorSample>, buzzT: Double, pat
 
   fun axisDeviation(offsetStartMs: Double, offsetEndMs: Double): Pair<Double, Int> {
     val rows = source.filter { it.tMs >= buzzT + offsetStartMs && it.tMs <= buzzT + offsetEndMs }
-    if (rows.size < 8) return 0.0 to rows.size
+    if (rows.size < 3) return 0.0 to rows.size
     val meanX = rows.map { it.x }.average()
     val meanY = rows.map { it.y }.average()
     val meanZ = rows.map { it.z }.average()
@@ -581,26 +746,49 @@ private fun evaluateBuzzResponse(samples: List<SensorSample>, buzzT: Double, pat
   }
 
   val pre = axisDeviation(-700.0, -80.0)
-  val on1 = axisDeviation(20.0, pattern[0] - 20.0)
-  val off = axisDeviation(pattern[0] + 20.0, pattern[0] + pattern[1] - 20.0)
-  val on2 = axisDeviation(pattern[0] + pattern[1] + 20.0, pattern.sum() - 20.0)
-  val maxOn = max(on1.first, on2.first)
+  val onDeviations = mutableListOf<Double>()
+  val offDeviations = mutableListOf<Double>()
+  val segmentJson = JsonArray()
+  var cursor = 0.0
+  var sparseSegments = 0
+  pattern.forEachIndexed { index, duration ->
+    val edge = min(20.0, duration * 0.25)
+    val start = cursor + edge
+    val end = cursor + duration - edge
+    val deviation = if (end > start) axisDeviation(start, end) else 0.0 to 0
+    if (deviation.second < 3) sparseSegments++
+    if (index % 2 == 0) onDeviations.add(deviation.first) else offDeviations.add(deviation.first)
+    segmentJson.add(JsonObject().apply {
+      addProperty("index", index)
+      addProperty("kind", if (index % 2 == 0) "on" else "off")
+      addProperty("durationMs", duration)
+      addProperty("axisDeviation", deviation.first)
+      addProperty("sampleCount", deviation.second)
+    })
+    cursor += duration
+  }
+
+  val meanOn = if (onDeviations.isEmpty()) 0.0 else onDeviations.average()
+  val meanOff = if (offDeviations.isEmpty()) 0.005 else offDeviations.average()
   val baseline = max(pre.first, 0.005)
-  val offBaseline = max(off.first, 0.005)
-  val ratio = maxOn / baseline
-  val contrast = maxOn / offBaseline
-  val enoughSamples = min(min(on1.second, off.second), min(on2.second, pre.second)) >= 8
-  val passed = enoughSamples && ratio >= 1.8 && contrast >= 1.5
+  val ratio = meanOn / baseline
+  val contrast = meanOn / max(meanOff, 0.005)
+  val detectedPulses = onDeviations.count { it >= max(baseline * 1.4, 0.04) }
+  val requiredDetections = max(2, (onDeviations.size + 1) / 2)
+  val enoughSamples = pre.second >= 8 && sparseSegments <= max(1, pattern.size / 3)
+  val passed = enoughSamples && ratio >= 1.5 && contrast >= 1.15 && detectedPulses >= requiredDetections
 
   return JsonObject().apply {
     addProperty("passed", passed)
     addProperty("buzzPreAxisDeviation", pre.first)
-    addProperty("buzzOn1AxisDeviation", on1.first)
-    addProperty("buzzOffAxisDeviation", off.first)
-    addProperty("buzzOn2AxisDeviation", on2.first)
+    addProperty("buzzMeanOnAxisDeviation", meanOn)
+    addProperty("buzzMeanOffAxisDeviation", meanOff)
     addProperty("buzzStillRatio", ratio)
     addProperty("buzzOnOffContrast", contrast)
-    addProperty("detail", "ratio=$ratio contrast=$contrast pre=${pre.first} on1=${on1.first} off=${off.first} on2=${on2.first} samples=${pre.second}/${on1.second}/${off.second}/${on2.second}")
+    addProperty("detectedPulses", detectedPulses)
+    addProperty("requiredDetections", requiredDetections)
+    add("buzzSegments", segmentJson)
+    addProperty("detail", "ratio=$ratio contrast=$contrast detected=$detectedPulses/$requiredDetections pre=${pre.first} meanOn=$meanOn meanOff=$meanOff sparseSegments=$sparseSegments")
   }
 }
 

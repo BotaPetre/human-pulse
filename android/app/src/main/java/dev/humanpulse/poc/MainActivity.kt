@@ -6,6 +6,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -15,6 +16,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.Gravity
+import android.view.MotionEvent
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -72,6 +74,7 @@ class MainActivity : Activity(), SensorEventListener {
   @Volatile private var recording = false
   private val samples = Collections.synchronizedList(mutableListOf<String>())
   private val events = Collections.synchronizedList(mutableListOf<String>())
+  private val touchEvents = Collections.synchronizedList(mutableListOf<String>())
 
   private var runStartNs = 0L
   private var runStartWallMs = 0L
@@ -93,6 +96,7 @@ class MainActivity : Activity(), SensorEventListener {
   @Volatile private var tiltMinDeg = TILT_THRESHOLD_DEG
   @Volatile private var tiltHoldMs = TILT_HOLD_MS
   @Volatile private var buzzPatternMs = longArrayOf(450, 300, 450)
+  @Volatile private var placementOrientation = "faceUp"
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -153,7 +157,7 @@ class MainActivity : Activity(), SensorEventListener {
     val layout = column()
     layout.addView(text("🍓", 64f))
     layout.addView(text("HumanPulse attestation POC", 24f))
-    layout.addView(muted("Tilt, tap, put the phone flat. Attestation starts in the background when you press Start."))
+    layout.addView(muted("Tilt, tap, then put the phone face down. Attestation starts in the background when you press Start."))
     layout.addView(button("Start") { startRun() })
     layout.addView(muted("App version: ${versionLabel()}", 12f))
     layout.addView(muted("Local verifier: $SERVER_URL", 12f))
@@ -163,6 +167,7 @@ class MainActivity : Activity(), SensorEventListener {
   private fun startRun() {
     samples.clear()
     events.clear()
+    touchEvents.clear()
     baselineRot = null
     tiltAboveSinceNs = null
     tiltPeakDeg = 0.0
@@ -176,6 +181,7 @@ class MainActivity : Activity(), SensorEventListener {
     tiltMinDeg = TILT_THRESHOLD_DEG
     tiltHoldMs = TILT_HOLD_MS
     buzzPatternMs = longArrayOf(450, 300, 450)
+    placementOrientation = "faceUp"
     runStartNs = SystemClock.elapsedRealtimeNanos()
     runStartWallMs = System.currentTimeMillis()
     recording = true
@@ -210,6 +216,12 @@ class MainActivity : Activity(), SensorEventListener {
       sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
     }
     sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)?.let {
+      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+    }
+    sensors.getDefaultSensor(Sensor.TYPE_LIGHT)?.let {
+      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+    }
+    sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {
       sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
     }
   }
@@ -261,6 +273,15 @@ class MainActivity : Activity(), SensorEventListener {
       text = "🍓"
       textSize = 56f
       setBackgroundColor(Color.TRANSPARENT)
+      setOnTouchListener { _, motionEvent ->
+        when (motionEvent.actionMasked) {
+          MotionEvent.ACTION_DOWN -> recordTouchEvent("down", motionEvent)
+          MotionEvent.ACTION_MOVE -> recordTouchEvent("move", motionEvent)
+          MotionEvent.ACTION_UP -> recordTouchEvent("up", motionEvent)
+          MotionEvent.ACTION_CANCEL -> recordTouchEvent("cancel", motionEvent)
+        }
+        false
+      }
       setOnClickListener {
         if (state == RunState.TAP) {
           tapAtNs = SystemClock.elapsedRealtimeNanos()
@@ -288,14 +309,14 @@ class MainActivity : Activity(), SensorEventListener {
     val layout = column()
     layout.addView(muted("Step 3 of 3", 13f))
     layout.addView(text("📱", 80f))
-    layout.addView(text("Put your phone flat on a table", 22f))
+    layout.addView(text(if (placementOrientation == "faceDown") "Put your phone face down on a table" else "Put your phone flat on a table", 22f))
     val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
       max = 100
       progress = 0
     }
     placeProgress = progress
     layout.addView(progress)
-    layout.addView(muted("Leave it there until it buzzes"))
+    layout.addView(muted(if (placementOrientation == "faceDown") "Screen facing the table. Leave it there until it finishes." else "Leave it there until it finishes."))
     root.addView(layout)
   }
 
@@ -346,8 +367,9 @@ class MainActivity : Activity(), SensorEventListener {
   private fun buildPayload(prepared: PreparedAttestation, pattern: LongArray): JSONObject {
     val sampleJson = if (samples.isEmpty()) JSONArray() else JSONArray(samples.joinToString(",", "[", "]"))
     val eventJson = if (events.isEmpty()) JSONArray() else JSONArray(events.joinToString(",", "[", "]"))
+    val touchJson = if (touchEvents.isEmpty()) JSONArray() else JSONArray(touchEvents.joinToString(",", "[", "]"))
     return JSONObject()
-      .put("schema", "human-pulse-android-poc/1")
+      .put("schema", "human-pulse-android-poc/2")
       .put("sessionId", sessionId)
       .put("startedAtMs", runStartWallMs)
       .put("challengeId", prepared.challengeId)
@@ -363,9 +385,11 @@ class MainActivity : Activity(), SensorEventListener {
         .put("sdk", Build.VERSION.SDK_INT)
         .put("securityPatch", Build.VERSION.SECURITY_PATCH))
       .put("events", eventJson)
+      .put("touchEvents", touchJson)
       .put("run", JSONObject()
         .put("tiltDirection", direction)
         .put("tiltPeakDeg", tiltPeakDeg)
+        .put("placementOrientation", placementOrientation)
         .put("buzzPatternMs", JSONArray(pattern.toList())))
       .put("sensorSamples", sampleJson)
       .put("attestationResponse", prepared.attestationResponse)
@@ -416,6 +440,7 @@ class MainActivity : Activity(), SensorEventListener {
     direction = task.getString("tiltDirection")
     tiltMinDeg = task.getDouble("tiltMinDeg")
     tiltHoldMs = task.getLong("tiltHoldMs")
+    placementOrientation = task.optString("placementOrientation", "faceUp")
     val patternJson = task.getJSONArray("buzzPatternMs")
     buzzPatternMs = LongArray(patternJson.length()) { patternJson.getLong(it) }
     runOnUiThread {
@@ -502,6 +527,8 @@ class MainActivity : Activity(), SensorEventListener {
     Sensor.TYPE_GYROSCOPE -> "gyroscope"
     Sensor.TYPE_ACCELEROMETER -> "accelerometer"
     Sensor.TYPE_LINEAR_ACCELERATION -> "linearAcceleration"
+    Sensor.TYPE_LIGHT -> "light"
+    Sensor.TYPE_PROXIMITY -> "proximity"
     else -> "type$type"
   }
 
@@ -556,7 +583,10 @@ class MainActivity : Activity(), SensorEventListener {
     val y = event.values[1]
     val z = event.values[2]
     val norm = sqrt(x * x + y * y + z * z)
-    if (norm > 0) latestFlatDeg = acos(max(-1f, min(1f, z / norm))).toDouble() * 180.0 / PI
+    if (norm > 0) {
+      val screenUpAngle = acos(max(-1f, min(1f, z / norm))).toDouble() * 180.0 / PI
+      latestFlatDeg = if (placementOrientation == "faceDown") 180.0 - screenUpAngle else screenUpAngle
+    }
   }
 
   private fun checkPlace(timestampNs: Long) {
@@ -586,7 +616,35 @@ class MainActivity : Activity(), SensorEventListener {
     }
   }
 
+  private fun playCompletionChime() {
+    try {
+      val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+      RingtoneManager.getRingtone(this, uri)?.play()
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun recordTouchEvent(name: String, event: MotionEvent) {
+    if (touchEvents.size > 200) return
+    val obj = JSONObject()
+      .put("name", name)
+      .put("tMs", (SystemClock.elapsedRealtimeNanos() - runStartNs) / 1_000_000.0)
+      .put("x", event.x.toDouble())
+      .put("y", event.y.toDouble())
+      .put("rawX", event.rawX.toDouble())
+      .put("rawY", event.rawY.toDouble())
+      .put("pressure", event.pressure.toDouble())
+      .put("size", event.size.toDouble())
+      .put("touchMajor", event.touchMajor.toDouble())
+      .put("touchMinor", event.touchMinor.toDouble())
+      .put("toolMajor", event.toolMajor.toDouble())
+      .put("toolMinor", event.toolMinor.toDouble())
+      .put("toolType", event.getToolType(0))
+    touchEvents.add(obj.toString())
+  }
+
   private fun showDone(ok: Boolean, detail: String) {
+    if (ok) playCompletionChime()
     state = RunState.DONE
     root.removeAllViews()
     val layout = column()
