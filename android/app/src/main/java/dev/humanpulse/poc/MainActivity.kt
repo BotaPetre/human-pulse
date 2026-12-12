@@ -332,7 +332,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
       }
     }
-    frame.addView(berry)
+    frame.addView(berry, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
     frame.post {
       val marginX = (frame.width * 0.12).toInt()
       val marginTop = (frame.height * 0.28).toInt()

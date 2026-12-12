@@ -859,7 +859,6 @@ private fun evaluateHumanTiming(
     fun distinct(key: String) = touches.mapNotNull { it.get(key)?.asDouble }.distinct().size
     val constant = distinct("pressure") <= 1 && distinct("size") <= 1 && distinct("touchMajor") <= 1
     metrics.addProperty("touchMetadataConstant", constant)
-    if (constant) penalties.add(ScorePenalty("touch-metadata-constant", 10, false, "pressure, size and touchMajor identical across ${touches.size} events"))
   }
 
   val tiltPeak = run?.get("tiltPeakDeg")?.asDouble
