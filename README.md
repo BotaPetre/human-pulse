@@ -12,6 +12,11 @@ belong to different people.
 
 **Status:** early research. Not ready for production use.
 
+## Demo
+
+[`demo/`](demo/) has a browser test page for Android Chrome that you run
+locally over a USB cable. It records tilt, touch and vibration data to your PC.
+
 ## License
 
 The source code is licensed under the [Apache License 2.0](LICENSE). See

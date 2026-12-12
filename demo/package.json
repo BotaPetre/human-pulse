@@ -1,0 +1,17 @@
+{
+  "name": "human-pulse-demo",
+  "version": "0.0.4",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "6.0.3",
+    "vite": "8.3.8"
+  }
+}
