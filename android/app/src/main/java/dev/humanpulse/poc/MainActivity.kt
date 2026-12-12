@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.os.VibrationEffect
+import android.provider.Settings
 import android.os.Vibrator
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -61,7 +62,10 @@ data class PreparedAttestation(
   val keyAlias: String,
   val taskJson: String,
   val attestationResponse: JSONObject,
+  val devicePropertiesRequested: Boolean,
 )
+
+class ServerException(message: String, val response: JSONObject) : IOException(message)
 
 class MainActivity : Activity(), SensorEventListener {
   private enum class RunState { INTRO, PREPARING, TILT, TAP, PLACE, FINISHING, DONE }
@@ -96,6 +100,8 @@ class MainActivity : Activity(), SensorEventListener {
   private var prevAccel: FloatArray? = null
   private var stillSinceNs: Long? = null
   private var tapAtNs = 0L
+  private var tapTarget: JSONObject? = null
+  private var attempt = 1
   @Volatile private var taskJson: String? = null
   @Volatile private var tiltMinDeg = TILT_THRESHOLD_DEG
   @Volatile private var tiltHoldMs = TILT_HOLD_MS
@@ -188,7 +194,7 @@ class MainActivity : Activity(), SensorEventListener {
     root.addView(layout)
   }
 
-  private fun startRun() {
+  private fun resetAttemptState() {
     samples.clear()
     events.clear()
     touchEvents.clear()
@@ -200,7 +206,13 @@ class MainActivity : Activity(), SensorEventListener {
     latestAccDelta = null
     prevAccel = null
     stillSinceNs = null
+    tapTarget = null
     sessionId = UUID.randomUUID().toString()
+  }
+
+  private fun startRun() {
+    resetAttemptState()
+    attempt = 1
     taskJson = null
     tiltMinDeg = TILT_THRESHOLD_DEG
     tiltHoldMs = TILT_HOLD_MS
@@ -214,6 +226,18 @@ class MainActivity : Activity(), SensorEventListener {
 
     prepareFuture = io.submit(Callable { prepareAttestation() })
     showPreparing()
+  }
+
+  private fun retryRun(prepared: PreparedAttestation) {
+    resetAttemptState()
+    attempt++
+    runStartNs = SystemClock.elapsedRealtimeNanos()
+    runStartWallMs = System.currentTimeMillis()
+    recording = true
+    logEvent("start")
+    registerSensors()
+    showPreparing()
+    applyServerTask(prepared.taskJson)
   }
 
   private fun showPreparing() {
@@ -317,6 +341,26 @@ class MainActivity : Activity(), SensorEventListener {
       val maxY = max(0, frame.height - berry.height - marginBottom)
       berry.x = Random.nextInt(marginX, max(marginX + 1, maxX)).toFloat()
       berry.y = Random.nextInt(marginTop, max(marginTop + 1, maxY)).toFloat()
+      berry.post {
+        if (state != RunState.TAP) return@post
+        val location = IntArray(2)
+        berry.getLocationOnScreen(location)
+        val metrics = resources.displayMetrics
+        tapTarget = JSONObject()
+          .put("x", berry.x.toDouble())
+          .put("y", berry.y.toDouble())
+          .put("screenX", location[0])
+          .put("screenY", location[1])
+          .put("width", berry.width)
+          .put("height", berry.height)
+          .put("frameWidth", frame.width)
+          .put("frameHeight", frame.height)
+          .put("screenWidthPx", metrics.widthPixels)
+          .put("screenHeightPx", metrics.heightPixels)
+          .put("xdpi", metrics.xdpi.toDouble())
+          .put("ydpi", metrics.ydpi.toDouble())
+        logEvent("berry-shown")
+      }
     }
     root.addView(frame)
   }
@@ -379,10 +423,31 @@ class MainActivity : Activity(), SensorEventListener {
       val response = postJson("/api/run", request)
       deleteKey(prepared.keyAlias)
       logEvent("submitted")
-      runOnUiThread { showDone(true, response.toString(2)) }
+      runOnUiThread { showDone(true, "Human score: ${response.optInt("humanScore")}") }
+    } catch (e: ServerException) {
+      val prepared = prepareFuture?.takeIf { it.isDone }?.get()
+      val attemptsLeft = e.response.optInt("attemptsLeft", 0)
+      if (prepared != null && e.response.optBoolean("retry", false) && attemptsLeft > 0) {
+        runOnUiThread { showRetry(prepared, attemptsLeft) }
+      } else {
+        prepared?.let { deleteKey(it.keyAlias) }
+        runOnUiThread { showDone(false, e.message ?: "Verification failed") }
+      }
     } catch (e: Exception) {
       runOnUiThread { showDone(false, e.toString()) }
     }
+  }
+
+  private fun showRetry(prepared: PreparedAttestation, attemptsLeft: Int) {
+    restoreScreenBrightness()
+    state = RunState.DONE
+    root.removeAllViews()
+    val layout = column()
+    layout.addView(text("Not verified", 28f, Color.rgb(255, 77, 109)))
+    layout.addView(muted("Try again. Attempts left: $attemptsLeft", 16f))
+    layout.addView(button("Retry") { retryRun(prepared) })
+    layout.addView(button("New challenge") { showIntro() })
+    root.addView(layout)
   }
 
   private fun buildPayload(prepared: PreparedAttestation, pattern: LongArray): JSONObject {
@@ -390,7 +455,8 @@ class MainActivity : Activity(), SensorEventListener {
     val eventJson = if (events.isEmpty()) JSONArray() else JSONArray(events.joinToString(",", "[", "]"))
     val touchJson = if (touchEvents.isEmpty()) JSONArray() else JSONArray(touchEvents.joinToString(",", "[", "]"))
     return JSONObject()
-      .put("schema", "human-pulse-android-poc/2")
+      .put("schema", "human-pulse-android-poc/3")
+      .put("attempt", attempt)
       .put("sessionId", sessionId)
       .put("startedAtMs", runStartWallMs)
       .put("challengeId", prepared.challengeId)
@@ -401,10 +467,17 @@ class MainActivity : Activity(), SensorEventListener {
         .put("versionCode", packageVersionCode()))
       .put("device", JSONObject()
         .put("manufacturer", Build.MANUFACTURER)
+        .put("brand", Build.BRAND)
         .put("model", Build.MODEL)
         .put("device", Build.DEVICE)
         .put("sdk", Build.VERSION.SDK_INT)
+        .put("release", Build.VERSION.RELEASE)
         .put("securityPatch", Build.VERSION.SECURITY_PATCH)
+        .put("androidId", Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: JSONObject.NULL)
+        .put("devicePropertiesRequested", prepared.devicePropertiesRequested)
+        .put("boot", JSONObject()
+          .put("verifiedBootState", systemProperty("ro.boot.verifiedbootstate") ?: JSONObject.NULL)
+          .put("vbmetaDigest", systemProperty("ro.boot.vbmeta.digest") ?: JSONObject.NULL))
         .put("hardware", Build.HARDWARE)
         .put("product", Build.PRODUCT)
         .put("fingerprint", Build.FINGERPRINT)
@@ -435,6 +508,7 @@ class MainActivity : Activity(), SensorEventListener {
         .put("tiltDirection", direction)
         .put("tiltPeakDeg", tiltPeakDeg)
         .put("placementOrientation", placementOrientation)
+        .put("tapTarget", tapTarget ?: JSONObject.NULL)
         .put("buzzPatternMs", JSONArray(pattern.toList())))
       .put("sensorSamples", sampleJson)
       .put("attestationResponse", prepared.attestationResponse)
@@ -455,15 +529,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (old.startsWith("hp_")) keyStore.deleteEntry(old)
       }
 
-      val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-      generator.initialize(
-        KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
-          .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-          .setDigests(KeyProperties.DIGEST_SHA256)
-          .setAttestationChallenge(challenge)
-          .build()
-      )
-      generator.generateKeyPair()
+      val devicePropertiesRequested = generateAttestedKey(alias, challenge)
 
       val chain = JSONArray()
       keyStore.getCertificateChain(alias).forEach { cert ->
@@ -472,11 +538,43 @@ class MainActivity : Activity(), SensorEventListener {
       val attestationResponse = postJson("/api/attestation", JSONObject()
         .put("challengeId", challengeId)
         .put("certificateChain", chain))
-      return PreparedAttestation(challengeId, alias, serverTaskJson, attestationResponse)
+      return PreparedAttestation(challengeId, alias, serverTaskJson, attestationResponse, devicePropertiesRequested)
     } catch (e: Exception) {
       runOnUiThread { showDone(false, e.toString()) }
       throw e
     }
+  }
+
+  private fun generateAttestedKey(alias: String, challenge: ByteArray): Boolean {
+    fun generate(includeDeviceProperties: Boolean) {
+      val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+        .setDigests(KeyProperties.DIGEST_SHA256)
+        .setAttestationChallenge(challenge)
+      if (includeDeviceProperties && Build.VERSION.SDK_INT >= 31) builder.setDevicePropertiesAttestationIncluded(true)
+      val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+      generator.initialize(builder.build())
+      generator.generateKeyPair()
+    }
+    if (Build.VERSION.SDK_INT >= 31) {
+      try {
+        generate(includeDeviceProperties = true)
+        return true
+      } catch (_: Exception) {
+        deleteKey(alias)
+      }
+    }
+    generate(includeDeviceProperties = false)
+    return false
+  }
+
+  private fun systemProperty(name: String): String? = try {
+    val process = ProcessBuilder("getprop", name).redirectErrorStream(true).start()
+    val value = process.inputStream.bufferedReader().use { it.readText() }.trim()
+    process.waitFor(1, TimeUnit.SECONDS)
+    value.ifEmpty { null }
+  } catch (_: Exception) {
+    null
   }
 
   private fun applyServerTask(serverTaskJson: String) {
@@ -525,7 +623,7 @@ class MainActivity : Activity(), SensorEventListener {
     val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
     connection.disconnect()
     val json = if (text.isBlank()) JSONObject() else JSONObject(text)
-    if (code !in 200..299) throw IOException(json.optString("error", "HTTP $code"))
+    if (code !in 200..299) throw ServerException(json.optString("error", "HTTP $code"), json)
     return json
   }
 

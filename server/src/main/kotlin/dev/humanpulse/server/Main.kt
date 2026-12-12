@@ -2,7 +2,9 @@ package dev.humanpulse.server
 
 import com.android.keyattestation.verifier.AttestationApplicationId
 import com.android.keyattestation.verifier.AttestationPackageInfo
+import com.android.keyattestation.verifier.DeviceIdentity
 import com.android.keyattestation.verifier.GoogleTrustAnchors
+import com.android.keyattestation.verifier.KeyDescription
 import com.android.keyattestation.verifier.SecurityLevel
 import com.android.keyattestation.verifier.VerificationResult
 import com.android.keyattestation.verifier.VerifiedBootState
@@ -33,14 +35,35 @@ import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import kotlin.system.exitProcess
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
 private const val PACKAGE_NAME = "dev.humanpulse.poc"
 private const val DEFAULT_PORT = 8787
-private const val CHALLENGE_TTL_MS = 120_000L
+private const val CHALLENGE_TTL_MS = 180_000L
+private const val MAX_RUN_ATTEMPTS = 3
+private val DEFAULT_MIN_APP_VERSION: BigInteger = BigInteger.valueOf(8)
+private const val HUMAN_TIMING_MIN_REACTION_MS = 150.0
+private const val HUMAN_TIMING_SLOW_REACTION_MS = 5_000.0
+private const val HUMAN_TIMING_MIN_TAP_OFFSET_PX = 1.0
+private const val HUMAN_TIMING_MIN_TOUCH_DURATION_MS = 30.0
+private const val HUMAN_TIMING_MIN_TILT_OVERSHOOT_DEG = 0.3
+private const val HUMAN_TIMING_TREMOR_LOW_HZ = 8.0
+private const val HUMAN_TIMING_TREMOR_HIGH_HZ = 12.0
+private const val HUMAN_TIMING_MIN_CARRY_LINEAR_ACC = 0.5
+private const val RETRY_SIMILAR_TILT_PEAK_DEG = 0.1
+private const val RETRY_SIMILAR_TIMING_MS = 5.0
+private const val RETRY_SIMILAR_TAP_PX = 0.5
 private const val REVOCATION_CACHE_MS = 300_000L
 private const val BUZZ_STRONG_MIN_STILL_RATIO = 1.5
 private const val BUZZ_STRONG_MIN_ON_OFF_CONTRAST = 1.15
@@ -92,10 +115,59 @@ class ChallengeState(
 ) {
   @Volatile var publicKey: PublicKey? = null
   @Volatile var attestationSummary: JsonObject? = null
-  @Volatile var consumed: Boolean = false
+  @Volatile var attestedValues: JsonObject? = null
+  private var consumed = false
+  private var inFlight = false
+  private var attempts = 0
+  private val fingerprints = mutableListOf<AttemptFingerprint>()
 
   fun expired(now: Long = System.currentTimeMillis()) = now > expiresAtMs
+
+  @Synchronized
+  fun beginAttempt(): AttemptStart = when {
+    consumed -> AttemptStart.Refused(409, "challenge already consumed")
+    inFlight -> AttemptStart.Refused(409, "another attempt is being verified")
+    attempts >= MAX_RUN_ATTEMPTS -> AttemptStart.Refused(409, "no attempts left; request a new challenge")
+    else -> {
+      attempts++
+      inFlight = true
+      AttemptStart.Started(attempts)
+    }
+  }
+
+  @Synchronized
+  fun finishAttempt(success: Boolean) {
+    inFlight = false
+    if (success) consumed = true
+  }
+
+  @Synchronized
+  fun attemptsLeft(): Int = if (consumed) 0 else max(0, MAX_RUN_ATTEMPTS - attempts)
+
+  @Synchronized
+  fun recordFingerprint(fingerprint: AttemptFingerprint): List<AttemptFingerprint> {
+    val previous = fingerprints.toList()
+    fingerprints.add(fingerprint)
+    return previous
+  }
 }
+
+sealed interface AttemptStart {
+  data class Started(val number: Int) : AttemptStart
+  data class Refused(val status: Int, val message: String) : AttemptStart
+}
+
+data class ScorePenalty(val name: String, val points: Int, val zero: Boolean, val reason: String)
+
+data class AttemptFingerprint(
+  val sensorDataSha256: String,
+  val tiltPeakDeg: Double?,
+  val tiltDurationMs: Double?,
+  val tapRawX: Double?,
+  val tapRawY: Double?,
+  val reactionMs: Double?,
+  val failedChecks: List<String>,
+)
 
 class RevocationCache {
   @Volatile private var cachedAtMs = 0L
@@ -111,25 +183,31 @@ class RevocationCache {
   }
 }
 
-class VerifierService {
+class VerifierService(env: (String) -> String? = System::getenv) {
   private val random = SecureRandom()
   private val challenges = ConcurrentHashMap<String, ChallengeState>()
   private val revocationCache = RevocationCache()
   private val verifier: Verifier
-  private val signatureConfigured: Boolean
+  private val deviceIdSecret: ByteArray
 
   init {
-    val signatureHex = System.getenv("HP_EXPECTED_SIGNING_CERT_SHA256")
+    val signatureHex = env("HP_EXPECTED_SIGNING_CERT_SHA256")
       ?.lowercase()
       ?.replace(":", "")
-      ?.filter { it.isLetterOrDigit() }
-    signatureConfigured = !signatureHex.isNullOrEmpty()
-    val signatures = if (signatureConfigured) {
-      setOf(ByteString.copyFrom(hexToBytes(signatureHex!!)))
-    } else {
-      emptySet()
+      ?.filter { !it.isWhitespace() }
+    check(!signatureHex.isNullOrEmpty()) {
+      "HP_EXPECTED_SIGNING_CERT_SHA256 is not set. Set it to the SHA-256 of the app signing certificate; the server refuses to start without it."
     }
-    val minimumAppVersion = System.getenv("HP_MIN_APP_VERSION")?.toBigIntegerOrNull() ?: BigInteger.ONE
+    check(signatureHex.length == 64 && signatureHex.all { it in '0'..'9' || it in 'a'..'f' }) {
+      "HP_EXPECTED_SIGNING_CERT_SHA256 must be a 32-byte SHA-256 in hex (64 hex characters, colons allowed)"
+    }
+    val signatures = setOf(ByteString.copyFrom(hexToBytes(signatureHex)))
+    val minimumAppVersion = env("HP_MIN_APP_VERSION")?.toBigIntegerOrNull() ?: DEFAULT_MIN_APP_VERSION
+    deviceIdSecret = env("HP_DEVICE_ID_SECRET")?.takeIf { it.isNotEmpty() }?.toByteArray(StandardCharsets.UTF_8)
+      ?: ByteArray(32).also {
+        random.nextBytes(it)
+        System.err.println("HP_DEVICE_ID_SECRET is not set; using a random per-process secret, so Android ID hashes change on restart")
+      }
     val expectedAppId = AttestationApplicationId(
       packages = setOf(AttestationPackageInfo(PACKAGE_NAME, minimumAppVersion)),
       signatures = signatures,
@@ -188,13 +266,15 @@ class VerifierService {
     val certificates = try {
       parseCertificates(chainJson.map { it.asString })
     } catch (e: Exception) {
-      return 400 to error("certificate parsing failed: ${e.message}")
+      logServerError(challengeId, "certificate parsing failed", e)
+      return 400 to error("certificate parsing failed")
     }
 
     val result = try {
       verifier.verify(certificates, ChallengeMatcher(state.challenge))
     } catch (e: Exception) {
-      return 500 to error("verifier error: ${e.message}")
+      logServerError(challengeId, "verifier error", e)
+      return 500 to error("verifier error")
     }
 
     return when (result) {
@@ -204,7 +284,6 @@ class VerifierService {
           addProperty("verifiedBootState", result.verifiedBootState.name)
           addProperty("deviceLocked", result.deviceLocked)
           addProperty("challengeBound", true)
-          addProperty("signatureCheckConfigured", signatureConfigured)
         }
         if (result.securityLevel == SecurityLevel.SOFTWARE) {
           403 to error("software-backed attestation rejected")
@@ -217,22 +296,32 @@ class VerifierService {
           saveRejection(challengeId, reason, request, summary)
           403 to error(reason)
         } else {
-          state.publicKey = result.publicKey
+          state.attestedValues = extractAttestedValues(certificates.first(), result.attestedDeviceIds)
           state.attestationSummary = summary
+          state.publicKey = result.publicKey
           JsonObject().apply {
             addProperty("ok", true)
             add("attestation", summary)
-            if (!signatureConfigured) {
-              addProperty("warning", "HP_EXPECTED_SIGNING_CERT_SHA256 is not configured; package version is checked but signing-certificate pinning is not")
-            }
           }.let { 200 to it }
         }
       }
       VerificationResult.ChallengeMismatch -> 403 to error("challenge mismatch")
-      is VerificationResult.PathValidationFailure -> 403 to error("certificate path validation failed: ${result.cause.message}")
-      is VerificationResult.ChainParsingFailure -> 400 to error("certificate chain parsing failed: ${result.cause.message}")
-      is VerificationResult.ExtensionParsingFailure -> 403 to error("attestation extension parsing failed: ${result.cause.message}")
-      is VerificationResult.ConstraintViolation -> 403 to error("attestation constraint failed [${result.constraintLabel}]: ${result.cause}")
+      is VerificationResult.PathValidationFailure -> {
+        logServerError(challengeId, "certificate path validation failed", result.cause)
+        403 to error("certificate path validation failed")
+      }
+      is VerificationResult.ChainParsingFailure -> {
+        logServerError(challengeId, "certificate chain parsing failed", result.cause)
+        400 to error("certificate chain parsing failed")
+      }
+      is VerificationResult.ExtensionParsingFailure -> {
+        logServerError(challengeId, "attestation extension parsing failed", result.cause)
+        403 to error("attestation extension parsing failed")
+      }
+      is VerificationResult.ConstraintViolation -> {
+        System.err.println("[$challengeId] attestation constraint failed [${result.constraintLabel}]: ${result.cause}")
+        403 to error("attestation constraint failed")
+      }
       VerificationResult.SoftwareAttestationUnsupported -> 403 to error("software attestation unsupported")
     }
   }
@@ -241,21 +330,54 @@ class VerifierService {
     val challengeId = request.get("challengeId")?.asString ?: return 400 to error("missing challengeId")
     val state = challenges[challengeId] ?: return 404 to error("unknown challengeId")
     if (state.expired()) return 410 to error("challenge expired")
-    if (state.consumed) return 409 to error("challenge already consumed")
     val publicKey = state.publicKey ?: return 409 to error("attestation not verified yet")
+    val attempt = when (val start = state.beginAttempt()) {
+      is AttemptStart.Refused -> return start.status to error(start.message)
+      is AttemptStart.Started -> start.number
+    }
+    var success = false
+    try {
+      val (status, response) = verifyAttempt(challengeId, state, publicKey, attempt, request)
+      success = status == 200
+      return status to response
+    } finally {
+      state.finishAttempt(success)
+    }
+  }
 
-    val payloadJson = request.get("payloadJson")?.asString ?: return 400 to error("missing payloadJson")
+  private fun verifyAttempt(
+    challengeId: String,
+    state: ChallengeState,
+    publicKey: PublicKey,
+    attempt: Int,
+    request: JsonObject,
+  ): Pair<Int, JsonObject> {
+    fun attemptError(status: Int, message: String): Pair<Int, JsonObject> {
+      val attemptsLeft = state.attemptsLeft()
+      return status to error(message).apply {
+        addProperty("attempt", attempt)
+        addProperty("attemptsLeft", attemptsLeft)
+        addProperty("retry", attemptsLeft > 0 && !state.expired())
+      }
+    }
+
+    val payloadJson = request.get("payloadJson")?.asString ?: return attemptError(400, "missing payloadJson")
     val payloadBytes = payloadJson.toByteArray(StandardCharsets.UTF_8)
     val expectedHash = sha256(payloadBytes)
     val suppliedHash = request.get("payloadSha256")?.asString?.lowercase()
-    if (suppliedHash == null || !MessageDigest.isEqual(hexToBytes(suppliedHash), expectedHash)) {
-      return 400 to error("payloadSha256 mismatch")
+    val suppliedHashBytes = try {
+      suppliedHash?.let(::hexToBytes)
+    } catch (e: Exception) {
+      null
+    }
+    if (suppliedHashBytes == null || !MessageDigest.isEqual(suppliedHashBytes, expectedHash)) {
+      return attemptError(400, "payloadSha256 mismatch")
     }
 
     val signatureBytes = try {
-      b64dec.decode(request.get("signatureBase64")?.asString ?: return 400 to error("missing signatureBase64"))
+      b64dec.decode(request.get("signatureBase64")?.asString ?: return attemptError(400, "missing signatureBase64"))
     } catch (e: IllegalArgumentException) {
-      return 400 to error("invalid signatureBase64")
+      return attemptError(400, "invalid signatureBase64")
     }
     val valid = try {
       Signature.getInstance("SHA256withECDSA").run {
@@ -264,46 +386,82 @@ class VerifierService {
         verify(signatureBytes)
       }
     } catch (e: Exception) {
-      return 500 to error("signature verification error: ${e.message}")
+      logServerError(challengeId, "signature verification error", e)
+      false
     }
     if (!valid) {
-      saveRejection(challengeId, "signature verification failed", request)
-      return 403 to error("signature verification failed")
+      saveRejection(challengeId, "signature verification failed (attempt $attempt)", request)
+      return attemptError(403, "verification failed")
     }
 
     val payload = try {
       JsonParser.parseString(payloadJson).asJsonObject
     } catch (e: Exception) {
-      return 400 to error("payloadJson is not valid JSON object")
+      return attemptError(400, "payloadJson is not valid JSON object")
     }
     if (payload.get("challengeId")?.asString != challengeId) {
-      return 403 to error("payload challengeId mismatch")
+      return attemptError(403, "payload challengeId mismatch")
     }
     if (payload.get("taskJson")?.asString != state.taskJson) {
-      saveRejection(challengeId, "server task binding mismatch", request)
-      return 403 to error("server task binding mismatch")
+      saveRejection(challengeId, "server task binding mismatch (attempt $attempt)", request)
+      return attemptError(403, "verification failed")
     }
+
+    val androidIdHash = payload.getAsJsonObject("device")?.get("androidId")
+      ?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotEmpty() }
+      ?.let { hashAndroidId(it) }
 
     val consistency = evaluatePhysicalConsistency(payload, state.taskJson)
+    consistency.addProperty("attempt", attempt)
+    if (androidIdHash != null) consistency.addProperty("androidIdHash", androidIdHash)
+
+    val (attestedComparison, attestedPenalties) = compareAttestedValues(state.attestedValues, payload.getAsJsonObject("device"))
+    consistency.add("attestedValues", attestedComparison)
+
+    val fingerprint = attemptFingerprint(payload, consistency)
+    val previous = state.recordFingerprint(fingerprint)
+    val (retrySimilarity, retryPenalties) = compareRetryAttempts(previous, fingerprint)
+    consistency.add("retrySimilarity", retrySimilarity)
+    applyPenalties(consistency, attestedPenalties + retryPenalties)
+    val humanScore = consistency.get("humanScore").asInt
+
     if (!consistency.get("ok").asBoolean) {
       val failures = consistency.getAsJsonArray("failures").joinToString("; ") { it.asString }
-      saveRejection(challengeId, "physical consistency failed: $failures", request, consistency)
-      return 403 to error("physical consistency failed: $failures")
+      saveRejection(challengeId, "physical consistency failed (attempt $attempt): $failures", request, consistency, androidIdHash)
+      return attemptError(403, "verification failed").apply {
+        second.addProperty("message", "Try again")
+        second.addProperty("humanScore", humanScore)
+      }
     }
 
-    state.consumed = true
-    val saved = saveRun(challengeId, request, state, consistency)
+    saveRun(challengeId, payload, request, state, consistency, androidIdHash)
     return 200 to JsonObject().apply {
       addProperty("ok", true)
       addProperty("outcome", "attested-signature-and-physical-consistency-verified")
-      addProperty("saved", saved.toString())
+      addProperty("attempt", attempt)
+      addProperty("humanScore", humanScore)
       add("attestation", state.attestationSummary)
-      add("physicalConsistency", consistency)
       addProperty("securityNote", "The hardware-backed key signed this payload and the server checked physical consistency; this does not prove sensor provenance or humanity")
     }
   }
 
-  private fun saveRejection(challengeId: String, reason: String, request: JsonObject, details: JsonObject? = null) {
+  private fun hashAndroidId(androidId: String): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(deviceIdSecret, "HmacSHA256"))
+    return toHex(mac.doFinal(androidId.toByteArray(StandardCharsets.UTF_8)))
+  }
+
+  private fun logServerError(challengeId: String, message: String, cause: Throwable?) {
+    System.err.println("[$challengeId] $message: ${cause?.javaClass?.simpleName}: ${cause?.message}")
+  }
+
+  private fun saveRejection(
+    challengeId: String,
+    reason: String,
+    request: JsonObject,
+    details: JsonObject? = null,
+    androidIdHash: String? = null,
+  ) {
     try {
       val logDir = Path.of("logs")
       Files.createDirectories(logDir)
@@ -313,7 +471,7 @@ class VerifierService {
         addProperty("challengeId", challengeId)
         addProperty("reason", reason)
         if (details != null) add("details", details)
-        add("request", request)
+        add("request", redactRequest(request, androidIdHash))
       }
       val timestamp = Instant.now().toString().replace(":", "-")
       Files.writeString(logDir.resolve("$timestamp-$challengeId-rejected.json"), prettyGson.toJson(record), StandardCharsets.UTF_8)
@@ -321,7 +479,14 @@ class VerifierService {
     }
   }
 
-  private fun saveRun(challengeId: String, request: JsonObject, state: ChallengeState, consistency: JsonObject): Path {
+  private fun saveRun(
+    challengeId: String,
+    payload: JsonObject,
+    request: JsonObject,
+    state: ChallengeState,
+    consistency: JsonObject,
+    androidIdHash: String?,
+  ): Path {
     val logDir = Path.of("logs")
     Files.createDirectories(logDir)
     val record = JsonObject().apply {
@@ -329,8 +494,9 @@ class VerifierService {
       addProperty("receivedAt", Instant.now().toString())
       addProperty("challengeId", challengeId)
       add("attestation", state.attestationSummary)
+      add("attestedValues", state.attestedValues)
       add("physicalConsistency", consistency)
-      add("payload", JsonParser.parseString(request.get("payloadJson").asString).asJsonObject)
+      add("payload", redactPayload(payload, androidIdHash))
       addProperty("payloadSha256", request.get("payloadSha256").asString)
       addProperty("signatureBase64", request.get("signatureBase64").asString)
     }
@@ -559,6 +725,9 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
     sensorAuthenticity.get("detail").asString,
   )
 
+  val (humanTiming, timingPenalties) = evaluateHumanTiming(payload, samples, expectedTiltMinDeg)
+  humanTiming.entrySet().forEach { (key, value) -> metrics.add("human" + key.replaceFirstChar { it.uppercase() }, value) }
+
   failureMessages.forEach { failuresArray.add(it) }
   val ok = failureMessages.isEmpty() && score >= 80
   result.addProperty("ok", ok)
@@ -567,9 +736,365 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
   result.add("checks", checks)
   result.add("metrics", metrics)
   result.add("failures", failuresArray)
+  applyPenalties(result, sensorAuthenticityPenalties(sensorAuthenticity) + timingPenalties)
   result.addProperty("interpretation", "physical consistency evidence only; not sensor provenance or human proof")
   return result
 }
+
+internal fun applyPenalties(consistency: JsonObject, penalties: List<ScorePenalty>) {
+  val array = consistency.getAsJsonArray("penalties") ?: JsonArray().also { consistency.add("penalties", it) }
+  penalties.forEach { penalty ->
+    array.add(JsonObject().apply {
+      addProperty("name", penalty.name)
+      addProperty("points", penalty.points)
+      addProperty("zero", penalty.zero)
+      addProperty("reason", penalty.reason)
+    })
+  }
+  val all = array.map { it.asJsonObject }
+  val base = consistency.get("score").asInt
+  val humanScore = if (all.any { it.get("zero").asBoolean }) 0 else max(0, base - all.sumOf { it.get("points").asInt })
+  consistency.addProperty("humanScore", humanScore)
+}
+
+private fun sensorAuthenticityPenalties(auth: JsonObject): List<ScorePenalty> {
+  if (!auth.has("inventoryPassed")) {
+    return listOf(ScorePenalty("sensor-authenticity-unavailable", 20, false, auth.get("detail")?.asString ?: "missing events"))
+  }
+  val penalties = mutableListOf<ScorePenalty>()
+  fun string(key: String) = auth.get(key)?.asString.orEmpty()
+  fun double(key: String) = auth.get(key)?.asDouble ?: 0.0
+  fun bool(key: String) = auth.get(key)?.asBoolean ?: false
+
+  val emulatorMatches = listOf(string("sensorInventoryEmulatorSensorMatches"), string("sensorInventoryEmulatorBuildMatches"))
+    .filter { it.isNotEmpty() }
+  if (emulatorMatches.isNotEmpty()) {
+    penalties.add(ScorePenalty("emulator-identifiers", 0, true, emulatorMatches.joinToString("; ")))
+  }
+  if (string("sensorInventoryMissingRequired").isNotEmpty()) {
+    penalties.add(ScorePenalty("missing-required-sensors", 30, false, string("sensorInventoryMissingRequired")))
+  }
+
+  val enoughRestSamples = (auth.get("restAccelSampleCount")?.asInt ?: 0) >= 10 && (auth.get("restGyroSampleCount")?.asInt ?: 0) >= 5
+  if (!enoughRestSamples) {
+    penalties.add(ScorePenalty("resting-samples-missing", 15, false, "not enough resting accelerometer/gyroscope samples"))
+  } else if (double("restAccelMaxAxisStd") < SENSOR_AUTH_MIN_ACCEL_MAX_AXIS_STD || double("restGyroMaxAxisStd") < SENSOR_AUTH_MIN_GYRO_MAX_AXIS_STD) {
+    penalties.add(ScorePenalty("zero-sensor-noise", 0, true, "accelStd=${double("restAccelMaxAxisStd")} gyroStd=${double("restGyroMaxAxisStd")}"))
+  }
+  if (!bool("consecutiveIdenticalPassed")) {
+    penalties.add(ScorePenalty("repeated-identical-samples", 0, true, "accel=${string("accelMaxConsecutiveIdentical")} gyro=${string("gyroMaxConsecutiveIdentical")}"))
+  }
+  if (!bool("gravityPlausibilityPassed")) {
+    penalties.add(ScorePenalty("implausible-gravity", 40, false, "meanMagnitude=${double("restAccelerometerMeanMagnitude")}"))
+  }
+  if (!bool("gyroRotationPassed")) {
+    penalties.add(ScorePenalty("gyro-rotation-mismatch", 40, false, "gyroscope integration disagrees with rotation vector"))
+  }
+  if (!bool("linearConsistencyPassed")) {
+    penalties.add(ScorePenalty("linear-acceleration-mismatch", 20, false, "linear acceleration disagrees with accelerometer minus gravity"))
+  }
+  if (!bool("streamIntegrityPassed")) {
+    penalties.add(ScorePenalty("sensor-stream-anomaly", 15, false, "timestamps out of order, gaps or unusual intervals"))
+  }
+  return penalties
+}
+
+private fun evaluateHumanTiming(
+  payload: JsonObject,
+  samples: List<SensorSample>,
+  expectedTiltMinDeg: Double,
+): Pair<JsonObject, List<ScorePenalty>> {
+  val metrics = JsonObject()
+  val penalties = mutableListOf<ScorePenalty>()
+  val events = payload.getAsJsonArray("events")?.mapNotNull { if (it.isJsonObject) it.asJsonObject else null } ?: emptyList()
+  fun eventTime(name: String): Double? = events.firstOrNull { it.get("name")?.asString == name }?.get("tMs")?.asDouble
+  val touches = payload.getAsJsonArray("touchEvents")?.mapNotNull { if (it.isJsonObject) it.asJsonObject else null } ?: emptyList()
+  val down = touches.firstOrNull { it.get("name")?.asString == "down" }
+  val downT = down?.get("tMs")?.asDouble
+  val up = touches.firstOrNull { it.get("name")?.asString == "up" && (downT == null || it.get("tMs").asDouble >= downT) }
+  val upT = up?.get("tMs")?.asDouble
+  val run = payload.getAsJsonObject("run")
+  val taskReadyT = eventTime("task-ready")
+  val tiltT = eventTime("tilt-reached")
+  val tapT = eventTime("tap")
+  val placedT = eventTime("placed")
+
+  val berryShownT = eventTime("berry-shown")
+  val shownT = berryShownT ?: tiltT
+  if (downT != null && shownT != null) {
+    val reactionMs = downT - shownT
+    metrics.addProperty("reactionMs", reactionMs)
+    metrics.addProperty("reactionSource", if (berryShownT != null) "berry-shown" else "tilt-reached")
+    if (reactionMs < HUMAN_TIMING_MIN_REACTION_MS) {
+      penalties.add(ScorePenalty("reaction-too-fast", 40, false, "strawberry shown to touch down in ${"%.1f".format(reactionMs)} ms"))
+    } else if (reactionMs > HUMAN_TIMING_SLOW_REACTION_MS) {
+      penalties.add(ScorePenalty("reaction-slow", 5, false, "strawberry shown to touch down in ${"%.0f".format(reactionMs)} ms"))
+    }
+  }
+
+  down?.get("rawX")?.asDouble?.let { metrics.addProperty("tapRawX", it) }
+  down?.get("rawY")?.asDouble?.let { metrics.addProperty("tapRawY", it) }
+  val target = run?.getAsJsonObject("tapTarget")
+  val targetWidth = target?.get("width")?.asDouble
+  val targetHeight = target?.get("height")?.asDouble
+  val touchX = down?.get("x")?.asDouble
+  val touchY = down?.get("y")?.asDouble
+  if (targetWidth != null && targetHeight != null && targetWidth > 0 && targetHeight > 0 && touchX != null && touchY != null) {
+    val offset = hypot(touchX - targetWidth / 2.0, touchY - targetHeight / 2.0)
+    metrics.addProperty("tapOffsetPx", offset)
+    metrics.addProperty("tapOffsetNormalized", offset / (min(targetWidth, targetHeight) / 2.0))
+    if (offset < HUMAN_TIMING_MIN_TAP_OFFSET_PX) {
+      penalties.add(ScorePenalty("tap-exact-center", 40, false, "tap ${"%.2f".format(offset)} px from the strawberry center"))
+    }
+  }
+
+  if (downT != null && upT != null) {
+    val durationMs = upT - downT
+    metrics.addProperty("touchDurationMs", durationMs)
+    if (durationMs < HUMAN_TIMING_MIN_TOUCH_DURATION_MS) {
+      penalties.add(ScorePenalty("touch-too-short", 15, false, "touch lasted ${"%.1f".format(durationMs)} ms"))
+    }
+  }
+  if (touches.size >= 3) {
+    fun distinct(key: String) = touches.mapNotNull { it.get(key)?.asDouble }.distinct().size
+    val constant = distinct("pressure") <= 1 && distinct("size") <= 1 && distinct("touchMajor") <= 1
+    metrics.addProperty("touchMetadataConstant", constant)
+    if (constant) penalties.add(ScorePenalty("touch-metadata-constant", 10, false, "pressure, size and touchMajor identical across ${touches.size} events"))
+  }
+
+  val tiltPeak = run?.get("tiltPeakDeg")?.asDouble
+  if (tiltPeak != null && expectedTiltMinDeg > 0.0) {
+    val overshoot = tiltPeak - expectedTiltMinDeg
+    metrics.addProperty("tiltOvershootDeg", overshoot)
+    if (overshoot >= 0.0 && overshoot < HUMAN_TIMING_MIN_TILT_OVERSHOOT_DEG) {
+      penalties.add(ScorePenalty("tilt-exactly-on-target", 10, false, "tilt peak ${"%.2f".format(overshoot)} deg over the target"))
+    }
+  }
+
+  if (taskReadyT != null && tiltT != null) {
+    metrics.addProperty("tiltDurationMs", tiltT - taskReadyT)
+    val gyroDuringTilt = samples.filter { it.type == "gyroscope" && it.tMs in taskReadyT..tiltT }
+    val speeds = gyroDuringTilt.map { sqrt(it.x * it.x + it.y * it.y + it.z * it.z) }.filter { it > 0.05 }
+    if (speeds.size >= 10) {
+      val mean = speeds.average()
+      val cv = sqrt(speeds.map { (it - mean) * (it - mean) }.average()) / mean
+      metrics.addProperty("tiltSpeedCv", cv)
+      if (cv < 0.1) penalties.add(ScorePenalty("tilt-constant-speed", 25, false, "angular speed varied only ${"%.3f".format(cv)} (coefficient of variation)"))
+    }
+  }
+
+  val heldEndT = downT ?: tapT
+  if (taskReadyT != null && heldEndT != null) {
+    val tremor = gyroBandRms(samples.filter { it.type == "gyroscope" && it.tMs in taskReadyT..heldEndT })
+    if (tremor != null) {
+      metrics.addProperty("tremorBandRms", tremor.first)
+      metrics.addProperty("tremorBandFraction", tremor.second)
+    }
+  }
+
+  if (placedT != null) {
+    val carryStart = upT ?: tapT
+    val carryEnd = placedT - 600.0
+    if (carryStart != null && carryEnd > carryStart) {
+      val linear = samples.filter { it.type == "linearAcceleration" && it.tMs in carryStart..carryEnd }
+      if (linear.size >= 5) {
+        val peak = linear.maxOf { sqrt(it.x * it.x + it.y * it.y + it.z * it.z) }
+        metrics.addProperty("carryPeakLinearAcc", peak)
+        metrics.addProperty("carryDurationMs", carryEnd - carryStart)
+        if (peak < HUMAN_TIMING_MIN_CARRY_LINEAR_ACC) {
+          penalties.add(ScorePenalty("no-carry-motion", 15, false, "peak linear acceleration ${"%.2f".format(peak)} m/s2 between tap and placement"))
+        }
+      }
+    }
+  }
+
+  return metrics to penalties
+}
+
+private fun gyroBandRms(rows: List<SensorSample>): Pair<Double, Double>? {
+  if (rows.size < 30) return null
+  val t0 = rows.first().tMs
+  val times = rows.map { (it.tMs - t0) / 1000.0 }
+  var band = 0.0
+  var total = 0.0
+  listOf<(SensorSample) -> Double>({ it.x }, { it.y }, { it.z }).forEach { axis ->
+    val values = rows.map(axis)
+    val mean = values.average()
+    var frequency = 1.0
+    while (frequency <= 20.0) {
+      var re = 0.0
+      var im = 0.0
+      for (index in values.indices) {
+        val angle = 2.0 * PI * frequency * times[index]
+        val value = values[index] - mean
+        re += value * cos(angle)
+        im -= value * sin(angle)
+      }
+      val power = (re * re + im * im) / (values.size.toDouble() * values.size)
+      total += power
+      if (frequency >= HUMAN_TIMING_TREMOR_LOW_HZ && frequency <= HUMAN_TIMING_TREMOR_HIGH_HZ) band += power
+      frequency += 0.5
+    }
+  }
+  return sqrt(2.0 * band) to (if (total > 0.0) band / total else 0.0)
+}
+
+internal fun extractAttestedValues(leaf: X509Certificate, deviceIds: DeviceIdentity?): JsonObject {
+  val description = try {
+    KeyDescription.parseFrom(leaf)
+  } catch (e: Exception) {
+    null
+  }
+  val hardware = description?.hardwareEnforced
+  val software = description?.softwareEnforced
+  val rootOfTrust = hardware?.rootOfTrust
+  return JsonObject().apply {
+    addProperty("osPatchLevel", (hardware?.osPatchLevel ?: software?.osPatchLevel)?.yearMonth?.toString())
+    addProperty("osVersion", (hardware?.osVersion ?: software?.osVersion)?.toLong())
+    addProperty("vendorPatchLevel", hardware?.vendorPatchLevel?.toString())
+    addProperty("bootPatchLevel", hardware?.bootPatchLevel?.toString())
+    addProperty("verifiedBootKey", rootOfTrust?.verifiedBootKey?.toByteArray()?.let(::toHex))
+    addProperty("verifiedBootHash", rootOfTrust?.verifiedBootHash?.toByteArray()?.takeIf { it.isNotEmpty() }?.let(::toHex))
+    addProperty("brand", deviceIds?.brand)
+    addProperty("device", deviceIds?.device)
+    addProperty("product", deviceIds?.product)
+    addProperty("manufacturer", deviceIds?.manufacturer)
+    addProperty("model", deviceIds?.model)
+  }
+}
+
+internal fun compareAttestedValues(attested: JsonObject?, device: JsonObject?): Pair<JsonObject, List<ScorePenalty>> {
+  val result = JsonObject()
+  val penalties = mutableListOf<ScorePenalty>()
+  fun attestedString(key: String) = attested?.get(key)?.takeIf { !it.isJsonNull }?.asString
+  fun payloadString(key: String) = device?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotEmpty() }
+  if (attested == null) {
+    result.addProperty("available", false)
+    return result to listOf(ScorePenalty("attested-values-missing", 20, false, "no attested values stored for this challenge"))
+  }
+  result.addProperty("available", true)
+
+  val attestedPatch = attestedString("osPatchLevel")
+  val payloadPatch = payloadString("securityPatch")?.take(7)
+  result.addProperty("securityPatch", "attested=$attestedPatch payload=$payloadPatch")
+  if (attestedPatch != null && payloadPatch != null && attestedPatch != payloadPatch) {
+    penalties.add(ScorePenalty("security-patch-mismatch", 40, false, "attested=$attestedPatch payload=$payloadPatch"))
+  }
+
+  val attestedOsMajor = attested.get("osVersion")?.takeIf { !it.isJsonNull }?.asLong?.takeIf { it > 0 }?.div(10_000)
+  val payloadOsMajor = payloadString("release")?.substringBefore('.')?.toLongOrNull()
+  result.addProperty("osVersion", "attested=$attestedOsMajor payload=$payloadOsMajor")
+  if (attestedOsMajor != null && payloadOsMajor != null && attestedOsMajor != payloadOsMajor) {
+    penalties.add(ScorePenalty("os-version-mismatch", 30, false, "attested=$attestedOsMajor payload=$payloadOsMajor"))
+  }
+
+  val boot = device?.getAsJsonObject("boot")
+  val payloadBootHash = boot?.get("vbmetaDigest")?.takeIf { it.isJsonPrimitive }?.asString?.lowercase()?.takeIf { it.isNotEmpty() }
+  val attestedBootHash = attestedString("verifiedBootHash")
+  result.addProperty("verifiedBootHash", "attested=$attestedBootHash payload=$payloadBootHash")
+  if (attestedBootHash != null && payloadBootHash != null && attestedBootHash != payloadBootHash) {
+    penalties.add(ScorePenalty("boot-hash-mismatch", 40, false, "attested verifiedBootHash differs from ro.boot.vbmeta.digest"))
+  }
+  val payloadBootState = boot?.get("verifiedBootState")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotEmpty() }
+  result.addProperty("verifiedBootState", "attested=VERIFIED payload=$payloadBootState")
+  if (payloadBootState != null && !payloadBootState.equals("green", ignoreCase = true)) {
+    penalties.add(ScorePenalty("boot-state-mismatch", 30, false, "attested VERIFIED but payload reports $payloadBootState"))
+  }
+
+  val fields = listOf("brand", "device", "product", "manufacturer", "model")
+  val attestedFields = fields.filter { attestedString(it) != null }
+  result.addProperty("devicePropertiesAttested", attestedFields.isNotEmpty())
+  if (attestedFields.isEmpty()) {
+    penalties.add(ScorePenalty("device-properties-not-attested", 5, false, "attestation has no brand/device/product/manufacturer/model"))
+  } else {
+    val mismatches = attestedFields.filter { field ->
+      !attestedString(field).equals(payloadString(field), ignoreCase = true)
+    }
+    result.addProperty("devicePropertyMismatches", mismatches.joinToString(","))
+    if (mismatches.isNotEmpty()) {
+      val detail = mismatches.joinToString("; ") { "$it attested=${attestedString(it)} payload=${payloadString(it)}" }
+      penalties.add(ScorePenalty("device-properties-mismatch", 60, false, detail))
+    }
+  }
+  return result to penalties
+}
+
+internal fun attemptFingerprint(payload: JsonObject, consistency: JsonObject): AttemptFingerprint {
+  val metrics = consistency.getAsJsonObject("metrics")
+  fun metric(name: String) = metrics?.get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble
+  val checks = consistency.getAsJsonObject("checks")
+  val failed = checks?.entrySet()?.filter { (_, value) -> !value.asJsonObject.get("passed").asBoolean }?.map { it.key }?.sorted() ?: emptyList()
+  val sensorJson = gson.toJson(payload.get("sensorSamples") ?: JsonArray())
+  return AttemptFingerprint(
+    sensorDataSha256 = toHex(sha256(sensorJson.toByteArray(StandardCharsets.UTF_8))),
+    tiltPeakDeg = metric("reportedTiltPeakDeg"),
+    tiltDurationMs = metric("humanTiltDurationMs"),
+    tapRawX = metric("humanTapRawX"),
+    tapRawY = metric("humanTapRawY"),
+    reactionMs = metric("humanReactionMs"),
+    failedChecks = failed,
+  )
+}
+
+internal fun compareRetryAttempts(previous: List<AttemptFingerprint>, current: AttemptFingerprint): Pair<JsonObject, List<ScorePenalty>> {
+  val result = JsonObject()
+  result.addProperty("previousAttempts", previous.size)
+  if (previous.isEmpty()) return result to emptyList()
+  fun close(a: Double?, b: Double?, tolerance: Double) = a != null && b != null && abs(a - b) <= tolerance
+
+  val identicalSensorData = previous.any { it.sensorDataSha256 == current.sensorDataSha256 }
+  val similarSignals = previous.map { earlier ->
+    listOfNotNull(
+      "tiltPeak".takeIf { close(earlier.tiltPeakDeg, current.tiltPeakDeg, RETRY_SIMILAR_TILT_PEAK_DEG) },
+      "tiltDuration".takeIf { close(earlier.tiltDurationMs, current.tiltDurationMs, RETRY_SIMILAR_TIMING_MS) },
+      "tapPixel".takeIf {
+        close(earlier.tapRawX, current.tapRawX, RETRY_SIMILAR_TAP_PX) && close(earlier.tapRawY, current.tapRawY, RETRY_SIMILAR_TAP_PX)
+      },
+      "reaction".takeIf { close(earlier.reactionMs, current.reactionMs, RETRY_SIMILAR_TIMING_MS) },
+    )
+  }.maxByOrNull { it.size } ?: emptyList()
+  val sameFailureEveryTime = current.failedChecks.isNotEmpty() && previous.size + 1 >= MAX_RUN_ATTEMPTS &&
+    previous.all { it.failedChecks == current.failedChecks }
+
+  result.addProperty("identicalSensorData", identicalSensorData)
+  result.addProperty("similarSignals", similarSignals.joinToString(","))
+  result.addProperty("nearIdentical", similarSignals.size >= 2)
+  result.addProperty("sameFailureEveryAttempt", sameFailureEveryTime)
+  result.addProperty("suspicious", identicalSensorData || similarSignals.size >= 2 || sameFailureEveryTime)
+
+  val penalties = if (identicalSensorData) {
+    listOf(ScorePenalty("retry-replayed-sensor-data", 0, true, "sensor data identical to an earlier attempt"))
+  } else {
+    emptyList()
+  }
+  return result to penalties
+}
+
+internal fun redactPayload(payload: JsonObject, androidIdHash: String?): JsonObject {
+  val copy = payload.deepCopy()
+  val device = copy.getAsJsonObject("device") ?: return copy
+  if (device.has("androidId")) {
+    device.remove("androidId")
+    device.addProperty("androidIdHash", androidIdHash)
+  }
+  return copy
+}
+
+internal fun redactRequest(request: JsonObject, androidIdHash: String?): JsonObject {
+  val payloadJson = request.get("payloadJson")?.takeIf { it.isJsonPrimitive }?.asString ?: return request
+  val payload = try {
+    JsonParser.parseString(payloadJson).asJsonObject
+  } catch (e: Exception) {
+    return request.deepCopy().apply { remove("payloadJson"); addProperty("payloadRedacted", "unparseable payload dropped") }
+  }
+  return request.deepCopy().apply {
+    remove("payloadJson")
+    add("payload", redactPayload(payload, androidIdHash))
+    addProperty("payloadRedacted", "raw Android ID removed; payloadJson is no longer byte-identical to the signed payload")
+  }
+}
+
+private fun toHex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
 private fun parseSamples(payload: JsonObject): List<SensorSample> {
   val array = payload.getAsJsonArray("sensorSamples") ?: return emptyList()
@@ -945,6 +1470,8 @@ private fun evaluateRestingNoiseFloor(samples: List<SensorSample>, buzzT: Double
     addProperty("accelMaxConsecutiveIdentical", accelIdentical)
     addProperty("gyroMaxConsecutiveIdentical", gyroIdentical)
     addProperty("consecutiveIdenticalPassed", identicalPassed)
+    addProperty("restAccelSampleCount", accelRest.size)
+    addProperty("restGyroSampleCount", gyroRest.size)
     addProperty("sectionDetail", "restNoise=$passed accelStdMax=$accelMaxStd gyroStdMax=$gyroMaxStd identical=$accelIdentical/$gyroIdentical")
   }
 }
@@ -1226,7 +1753,12 @@ private fun evaluateBuzzResponse(samples: List<SensorSample>, buzzT: Double, pat
 }
 
 fun main() {
-  val service = VerifierService()
+  val service = try {
+    VerifierService()
+  } catch (e: IllegalStateException) {
+    System.err.println("HumanPulse verifier not started: ${e.message}")
+    exitProcess(1)
+  }
   val port = System.getenv("HP_PORT")?.toIntOrNull() ?: DEFAULT_PORT
   val server = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
   server.executor = Executors.newCachedThreadPool()
@@ -1264,7 +1796,8 @@ private fun handle(exchange: HttpExchange, block: () -> JsonObject?) {
     val direct = block()
     if (direct != null) send(exchange, 200, direct)
   } catch (e: Exception) {
-    send(exchange, 500, error("server error: ${e.message}"))
+    System.err.println("server error on ${exchange.requestURI}: ${e.javaClass.simpleName}: ${e.message}")
+    send(exchange, 500, error("server error"))
   } finally {
     exchange.close()
   }

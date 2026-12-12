@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -139,6 +140,65 @@ class SensorAuthenticityTest {
     assertFalse(result.getAsJsonObject("metrics").get("sensorAuthInventoryPassed").asBoolean)
     assertFalse(sensorAuthenticityCheck(result).get("passed").asBoolean)
   }
+
+  @Test
+  fun `real run fixtures keep a full human score`() {
+    fixtureNames.forEach { name ->
+      val result = evaluatePhysicalConsistency(authenticFixture(name))
+      assertTrue(result.get("ok").asBoolean, name)
+      assertEquals(0, result.getAsJsonArray("penalties").size(), "$name: ${result.getAsJsonArray("penalties")}")
+      assertEquals(result.get("score").asInt, result.get("humanScore").asInt, name)
+    }
+  }
+
+  @Test
+  fun `zero gyro lowers human score without rejecting`() {
+    val payload = authenticFixture("ca429d18")
+    forEachRow(payload, "gyroscope") { row -> setValues(row, 0.0, 0.0, 0.0) }
+
+    val result = evaluatePhysicalConsistency(payload)
+    assertTrue(result.get("ok").asBoolean)
+    assertEquals(0, result.get("humanScore").asInt)
+    assertTrue(penaltyNames(result).containsAll(listOf("zero-sensor-noise", "gyro-rotation-mismatch")), penaltyNames(result).toString())
+  }
+
+  @Test
+  fun `exact center tap ten milliseconds after strawberry appears lowers human score`() {
+    val payload = authenticFixture("ca429d18")
+    val down = payload.getAsJsonArray("touchEvents").map { it.asJsonObject }.first { it.get("name").asString == "down" }
+    payload.getAsJsonArray("events").add(JsonObject().apply {
+      addProperty("name", "berry-shown")
+      addProperty("tMs", down.get("tMs").asDouble - 10.0)
+    })
+    payload.getAsJsonObject("run").add("tapTarget", JsonObject().apply {
+      addProperty("x", 100.0)
+      addProperty("y", 600.0)
+      addProperty("width", down.get("x").asDouble * 2.0)
+      addProperty("height", down.get("y").asDouble * 2.0)
+    })
+
+    val result = evaluatePhysicalConsistency(payload)
+    assertTrue(result.get("ok").asBoolean)
+    assertTrue(penaltyNames(result).containsAll(listOf("reaction-too-fast", "tap-exact-center")), penaltyNames(result).toString())
+    assertEquals(result.get("score").asInt - 80, result.get("humanScore").asInt)
+  }
+
+  @Test
+  fun `constant speed tilt lowers human score`() {
+    val payload = authenticFixture("ca429d18")
+    val taskReadyT = eventTime(payload, "task-ready")
+    val tiltT = eventTime(payload, "tilt-reached")
+    forEachRow(payload, "gyroscope") { row ->
+      if (time(row) in taskReadyT..tiltT) setValues(row, 0.8, 0.0, 0.0)
+    }
+
+    val result = evaluatePhysicalConsistency(payload)
+    assertTrue("tilt-constant-speed" in penaltyNames(result), penaltyNames(result).toString())
+    assertTrue(result.get("humanScore").asInt < result.get("score").asInt)
+  }
+
+  private fun penaltyNames(result: JsonObject): List<String> =
+    result.getAsJsonArray("penalties").map { it.asJsonObject.get("name").asString }
 
   private fun authenticFixture(name: String): JsonObject {
     val resource = javaClass.getResourceAsStream("/physical-consistency/$name.json")
