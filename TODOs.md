@@ -11,3 +11,15 @@ Possible fix, no database needed: periodically remove expired challenges, cap ac
 An opt-in step, off by default, that operators can enable. It fits the HumanPulse name: a real pulse from the user, not just motion. The user covers the back camera with a fingertip while the flash is on. The app reduces each frame to one red/brightness value (about 30 fps for 15 s, roughly 450 numbers, 5–10 KB) and sends the raw series in the signed payload. The server filters it to the heart-rate band (0.7–3.5 Hz), finds the beats, and checks for a plausible rate, enough clear beats and natural beat-to-beat variation. It's the only signal from living tissue rather than motion, so it raises the cost for robot rigs, which would need a pulsing fake finger. It doesn't help against a leaked keybox (a generated wave passes) or paid humans.
 
 Implementation notes: camera permission, CameraX with the torch on, auto-exposure and white balance locked once a finger covers the lens, and a "cover the camera and flash" prompt until it does. Start log-only like the other new checks, and tune on several phone models before giving it points. Costs: a privacy prompt, about 15 s of extra user time, and weaker signal with cold fingers or too much pressure.
+
+## 3. Play Integrity API as an extra signal
+
+Key attestation proves the key lives in genuine secure hardware with a locked bootloader, but it says nothing about how the app was installed or what else is running. Google's Play Integrity API adds that: the app requests an integrity token with a server nonce (for example, a hash of the challenge ID), and the server decrypts and checks the verdict through Google's API. Useful parts: `appIntegrity` (the app is the genuine build from Play), `deviceIntegrity` (`MEETS_DEVICE_INTEGRITY` / `MEETS_STRONG_INTEGRITY`), `accountDetails` (licensed via Play), and the optional app access risk and device recall signals.
+
+Open points: it needs the app distributed through Google Play and a Google Cloud project, it has a daily request quota, and it adds a call to Google per run. Bind the token to the challenge so it can't be reused. Start log-only like the other new checks, then turn missing or failing verdicts into human-score penalties rather than rejections.
+
+## 4. Per-phone run limits
+
+Limit how many verifications one phone can do per day (for example, N per 24 h per `androidIdHash`, plus a cap per attestation key chain). This is the main lever against human farms and robot rigs, which reuse the same phones many times. Over the limit, either reject or lower the human score; to be decided.
+
+Where the daily counts are stored is still to be decided: in server memory (lost on restart, single instance only), a small local file or SQLite database, or a shared store such as Redis once there is more than one server instance. Keep only the hash and counts, never the raw Android ID, and drop counts older than a few days.
