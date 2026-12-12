@@ -83,6 +83,7 @@ class MainActivity : Activity(), SensorEventListener {
   private var direction = "right"
   private var rotationSensor: Sensor? = null
   private var proximitySensor: Sensor? = null
+  private var registeredSensors: List<Sensor> = emptyList()
   private var savedScreenBrightness: Float? = null
   private var baselineRot: FloatArray? = null
   private var tiltAboveSinceNs: Long? = null
@@ -228,24 +229,17 @@ class MainActivity : Activity(), SensorEventListener {
   private fun registerSensors() {
     rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
       ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-    rotationSensor?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-    sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let {
-      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-    }
-    sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let {
-      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-    }
-    sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-    }
-    sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)?.let {
-      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-    }
-    sensors.getDefaultSensor(Sensor.TYPE_LIGHT)?.let {
-      sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-    }
     proximitySensor = sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY)
-    proximitySensor?.let {
+    registeredSensors = listOfNotNull(
+      rotationSensor,
+      sensors.getDefaultSensor(Sensor.TYPE_GRAVITY),
+      sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE),
+      sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER),
+      sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION),
+      sensors.getDefaultSensor(Sensor.TYPE_LIGHT),
+      proximitySensor,
+    ).distinct()
+    registeredSensors.forEach {
       sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
     }
   }
@@ -411,6 +405,23 @@ class MainActivity : Activity(), SensorEventListener {
         .put("device", Build.DEVICE)
         .put("sdk", Build.VERSION.SDK_INT)
         .put("securityPatch", Build.VERSION.SECURITY_PATCH)
+        .put("hardware", Build.HARDWARE)
+        .put("product", Build.PRODUCT)
+        .put("fingerprint", Build.FINGERPRINT)
+        .put("board", Build.BOARD)
+        .put("sensors", JSONArray().apply {
+          registeredSensors.forEach { sensor ->
+            put(JSONObject()
+              .put("type", sensor.type)
+              .put("name", sensor.name)
+              .put("vendor", sensor.vendor)
+              .put("version", sensor.version)
+              .put("resolution", sensor.resolution.toDouble())
+              .put("maximumRange", sensor.maximumRange.toDouble())
+              .put("minDelay", sensor.minDelay)
+              .put("reportingMode", sensor.reportingMode))
+          }
+        })
         .put("proximitySensor", proximitySensor?.let { sensor ->
           JSONObject()
             .put("name", sensor.name)

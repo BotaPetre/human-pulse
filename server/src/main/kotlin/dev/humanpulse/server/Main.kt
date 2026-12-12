@@ -47,6 +47,36 @@ private const val BUZZ_STRONG_MIN_ON_OFF_CONTRAST = 1.15
 private const val BUZZ_COMPENSATED_MIN_STILL_RATIO = 1.3
 private const val BUZZ_COMPENSATED_MIN_ON_OFF_CONTRAST = 1.25
 private const val BUZZ_COMPENSATED_MIN_DETECTED_FRACTION = 0.6
+private const val SENSOR_AUTH_REST_START_OFFSET_MS = -650.0
+private const val SENSOR_AUTH_REST_END_OFFSET_MS = -50.0
+private const val SENSOR_AUTH_MIN_ACCEL_MAX_AXIS_STD = 0.003
+private const val SENSOR_AUTH_MIN_GYRO_MAX_AXIS_STD = 0.0003
+private const val SENSOR_AUTH_MAX_CONSECUTIVE_IDENTICAL = 20
+private const val SENSOR_AUTH_MIN_GRAVITY = 9.60
+private const val SENSOR_AUTH_MAX_GRAVITY = 10.00
+private const val SENSOR_AUTH_MAX_GAP_MS = 100.0
+private const val SENSOR_AUTH_ACCEL_MIN_INTERVAL_MS = 2.0
+private const val SENSOR_AUTH_ACCEL_MAX_INTERVAL_MS = 25.0
+private const val SENSOR_AUTH_GYRO_MIN_INTERVAL_MS = 2.0
+private const val SENSOR_AUTH_GYRO_MAX_INTERVAL_MS = 40.0
+private const val SENSOR_AUTH_MATCH_TOLERANCE_MS = 3.0
+private const val SENSOR_AUTH_LINEAR_RESIDUAL_MAX = 0.05
+private const val SENSOR_AUTH_GYRO_PATH_MIN_NET_RATIO = 0.8
+private const val SENSOR_AUTH_GYRO_ERROR_BASE_DEG = 10.0
+private const val SENSOR_AUTH_GYRO_ERROR_NET_FRACTION = 0.2
+private const val SENSOR_TYPE_ACCELEROMETER = 1
+private const val SENSOR_TYPE_GYROSCOPE = 4
+private const val SENSOR_TYPE_ROTATION_VECTOR = 11
+private const val SENSOR_TYPE_GAME_ROTATION_VECTOR = 15
+
+private val emulatorSensorRegex = Regex(
+  "goldfish|ranchu|qemu|emulator|genymotion|vbox|bluestacks|nox|sdk_gphone|generic_x86|aosp",
+  RegexOption.IGNORE_CASE,
+)
+private val emulatorBuildRegex = Regex(
+  "goldfish|ranchu|qemu|emulator|genymotion|vbox|bluestacks|nox|sdk_gphone|generic_x86",
+  RegexOption.IGNORE_CASE,
+)
 
 private val gson = Gson()
 private val prettyGson = GsonBuilder().setPrettyPrinting().create()
@@ -510,6 +540,25 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
     touch.get("detail").asString,
   )
 
+  val sensorAuthenticity = if (taskReadyT != null && tiltT != null && buzzT != null) {
+    evaluateSensorAuthenticity(payload, samples, taskReadyT, tiltT, buzzT)
+  } else {
+    JsonObject().apply {
+      addProperty("passed", false)
+      addProperty("detail", "missing task-ready/tilt-reached/buzz event")
+    }
+  }
+  sensorAuthenticity.entrySet().forEach { (key, value) ->
+    if (key != "passed" && key != "detail") metrics.add("sensorAuth" + key.replaceFirstChar { it.uppercase() }, value)
+  }
+  check(
+    "sensor-authenticity",
+    0,
+    sensorAuthenticity.get("passed").asBoolean,
+    critical = false,
+    sensorAuthenticity.get("detail").asString,
+  )
+
   failureMessages.forEach { failuresArray.add(it) }
   val ok = failureMessages.isEmpty() && score >= 80
   result.addProperty("ok", ok)
@@ -762,6 +811,340 @@ private fun evaluateTouchEvents(payload: JsonObject): JsonObject {
     addProperty("touchToolType", toolType)
     addProperty("detail", "durationMs=$duration maxSize=$maxSize touchMajor=$maxTouchMajor pressure=$maxPressure moves=$moveCount toolType=$toolType events=${touches.size}")
   }
+}
+
+private fun evaluateSensorAuthenticity(
+  payload: JsonObject,
+  samples: List<SensorSample>,
+  taskReadyT: Double,
+  tiltT: Double,
+  buzzT: Double,
+): JsonObject {
+  val inventory = evaluateSensorInventory(payload)
+  val restNoise = evaluateRestingNoiseFloor(samples, buzzT)
+  val gravity = evaluateGravityPlausibility(samples, buzzT)
+  val stream = evaluateSensorStreamIntegrity(samples)
+  val linear = evaluateLinearAccelerationConsistency(payload, samples)
+  val gyroRotation = evaluateGyroRotationConsistency(samples, taskReadyT, tiltT)
+  val sections = listOf(inventory, restNoise, gravity, stream, linear, gyroRotation)
+  val passed = sections.all { it.get("sectionPassed").asBoolean }
+
+  return JsonObject().apply {
+    addProperty("passed", passed)
+    sections.forEach { section ->
+      section.entrySet().forEach { (key, value) ->
+        if (key != "sectionPassed" && key != "sectionDetail") add(key, value)
+      }
+    }
+    addProperty("inventoryPassed", inventory.get("sectionPassed").asBoolean)
+    addProperty("restNoisePassed", restNoise.get("sectionPassed").asBoolean)
+    addProperty("gravityPlausibilityPassed", gravity.get("sectionPassed").asBoolean)
+    addProperty("streamIntegrityPassed", stream.get("sectionPassed").asBoolean)
+    addProperty("linearConsistencyPassed", linear.get("sectionPassed").asBoolean)
+    addProperty("gyroRotationPassed", gyroRotation.get("sectionPassed").asBoolean)
+    addProperty("detail", sections.joinToString(" | ") { it.get("sectionDetail").asString })
+  }
+}
+
+private fun evaluateSensorInventory(payload: JsonObject): JsonObject {
+  val device = payload.getAsJsonObject("device")
+  val sensors = device?.getAsJsonArray("sensors")?.mapNotNull {
+    if (it.isJsonObject) it.asJsonObject else null
+  } ?: emptyList()
+  val sensorTypes = sensors.mapNotNull { it.get("type")?.asInt }.toSet()
+  val missing = mutableListOf<String>()
+  if (SENSOR_TYPE_ACCELEROMETER !in sensorTypes) missing.add("accelerometer")
+  if (SENSOR_TYPE_GYROSCOPE !in sensorTypes) missing.add("gyroscope")
+  if (SENSOR_TYPE_GAME_ROTATION_VECTOR !in sensorTypes && SENSOR_TYPE_ROTATION_VECTOR !in sensorTypes) missing.add("rotationVector")
+
+  val sensorMatches = sensors.flatMap { sensor ->
+    listOfNotNull(sensor.get("name")?.asString, sensor.get("vendor")?.asString)
+  }.filter { emulatorSensorRegex.containsMatchIn(it) }
+  val buildFields = listOf("manufacturer", "model", "device", "hardware", "product", "fingerprint", "board")
+  val buildMatches = buildFields.mapNotNull { field ->
+    val value = device?.get(field)?.asString
+    if (value != null && emulatorBuildRegex.containsMatchIn(value)) "$field=$value" else null
+  }
+  val passed = sensors.isNotEmpty() && missing.isEmpty() && sensorMatches.isEmpty() && buildMatches.isEmpty()
+
+  return JsonObject().apply {
+    addProperty("sectionPassed", passed)
+    addProperty("sensorInventoryCount", sensors.size)
+    addProperty("sensorInventoryMissingRequired", missing.joinToString(","))
+    addProperty("sensorInventoryEmulatorSensorMatches", sensorMatches.joinToString(","))
+    addProperty("sensorInventoryEmulatorBuildMatches", buildMatches.joinToString(","))
+    addProperty("sectionDetail", "inventory=$passed sensors=${sensors.size} missing=${missing.joinToString(",")} sensorMatches=${sensorMatches.size} buildMatches=${buildMatches.size}")
+  }
+}
+
+private fun evaluateRestingNoiseFloor(samples: List<SensorSample>, buzzT: Double): JsonObject {
+  val accelRest = samples.filter {
+    it.type == "accelerometer" && it.tMs >= buzzT + SENSOR_AUTH_REST_START_OFFSET_MS && it.tMs <= buzzT + SENSOR_AUTH_REST_END_OFFSET_MS
+  }
+  val gyroRest = samples.filter {
+    it.type == "gyroscope" && it.tMs >= buzzT + SENSOR_AUTH_REST_START_OFFSET_MS && it.tMs <= buzzT + SENSOR_AUTH_REST_END_OFFSET_MS
+  }
+
+  fun std(rows: List<SensorSample>, selector: (SensorSample) -> Double): Double {
+    if (rows.isEmpty()) return 0.0
+    val mean = rows.map(selector).average()
+    return sqrt(rows.map { val d = selector(it) - mean; d * d }.average())
+  }
+
+  fun maxConsecutiveIdentical(type: String, selector: (SensorSample) -> Double): Int {
+    val rows = samples.filter { it.type == type }
+    if (rows.isEmpty()) return 0
+    var best = 1
+    var current = 1
+    for (index in 1 until rows.size) {
+      if (selector(rows[index]) == selector(rows[index - 1])) {
+        current++
+        best = max(best, current)
+      } else {
+        current = 1
+      }
+    }
+    return best
+  }
+
+  val accelStds = listOf(std(accelRest) { it.x }, std(accelRest) { it.y }, std(accelRest) { it.z })
+  val gyroStds = listOf(std(gyroRest) { it.x }, std(gyroRest) { it.y }, std(gyroRest) { it.z })
+  val accelMaxStd = accelStds.maxOrNull() ?: 0.0
+  val accelMinStd = accelStds.minOrNull() ?: 0.0
+  val gyroMaxStd = gyroStds.maxOrNull() ?: 0.0
+  val gyroMinStd = gyroStds.minOrNull() ?: 0.0
+  val accelIdentical = listOf(
+    maxConsecutiveIdentical("accelerometer") { it.x },
+    maxConsecutiveIdentical("accelerometer") { it.y },
+    maxConsecutiveIdentical("accelerometer") { it.z },
+  ).maxOrNull() ?: 0
+  val gyroIdentical = listOf(
+    maxConsecutiveIdentical("gyroscope") { it.x },
+    maxConsecutiveIdentical("gyroscope") { it.y },
+    maxConsecutiveIdentical("gyroscope") { it.z },
+  ).maxOrNull() ?: 0
+  val noisePassed = accelRest.size >= 10 && gyroRest.size >= 5 &&
+    accelMaxStd >= SENSOR_AUTH_MIN_ACCEL_MAX_AXIS_STD &&
+    gyroMaxStd >= SENSOR_AUTH_MIN_GYRO_MAX_AXIS_STD
+  val identicalPassed = accelIdentical <= SENSOR_AUTH_MAX_CONSECUTIVE_IDENTICAL &&
+    gyroIdentical <= SENSOR_AUTH_MAX_CONSECUTIVE_IDENTICAL
+  val passed = noisePassed && identicalPassed
+
+  return JsonObject().apply {
+    addProperty("sectionPassed", passed)
+    addProperty("restAccelMaxAxisStd", accelMaxStd)
+    addProperty("restAccelMinAxisStd", accelMinStd)
+    addProperty("restGyroMaxAxisStd", gyroMaxStd)
+    addProperty("restGyroMinAxisStd", gyroMinStd)
+    addProperty("restAccelAxisStdX", accelStds[0])
+    addProperty("restAccelAxisStdY", accelStds[1])
+    addProperty("restAccelAxisStdZ", accelStds[2])
+    addProperty("restGyroAxisStdX", gyroStds[0])
+    addProperty("restGyroAxisStdY", gyroStds[1])
+    addProperty("restGyroAxisStdZ", gyroStds[2])
+    addProperty("accelMaxConsecutiveIdentical", accelIdentical)
+    addProperty("gyroMaxConsecutiveIdentical", gyroIdentical)
+    addProperty("consecutiveIdenticalPassed", identicalPassed)
+    addProperty("sectionDetail", "restNoise=$passed accelStdMax=$accelMaxStd gyroStdMax=$gyroMaxStd identical=$accelIdentical/$gyroIdentical")
+  }
+}
+
+private fun evaluateGravityPlausibility(samples: List<SensorSample>, buzzT: Double): JsonObject {
+  val rows = samples.filter {
+    it.type == "accelerometer" && it.tMs >= buzzT + SENSOR_AUTH_REST_START_OFFSET_MS && it.tMs <= buzzT + SENSOR_AUTH_REST_END_OFFSET_MS
+  }
+  val meanMagnitude = if (rows.isEmpty()) 0.0 else rows.map { sqrt(it.x * it.x + it.y * it.y + it.z * it.z) }.average()
+  val passed = rows.size >= 10 && meanMagnitude >= SENSOR_AUTH_MIN_GRAVITY && meanMagnitude <= SENSOR_AUTH_MAX_GRAVITY
+  return JsonObject().apply {
+    addProperty("sectionPassed", passed)
+    addProperty("restAccelerometerMeanMagnitude", meanMagnitude)
+    addProperty("restAccelerometerMagnitudeSamples", rows.size)
+    addProperty("sectionDetail", "gravity=$passed meanMagnitude=$meanMagnitude samples=${rows.size}")
+  }
+}
+
+private fun evaluateSensorStreamIntegrity(samples: List<SensorSample>): JsonObject {
+  val rotationType = when {
+    samples.any { it.type == "gameRotation" } -> "gameRotation"
+    else -> "rotation"
+  }
+  val specs = listOf(
+    Triple("accelerometer", SENSOR_AUTH_ACCEL_MIN_INTERVAL_MS, SENSOR_AUTH_ACCEL_MAX_INTERVAL_MS),
+    Triple("gyroscope", SENSOR_AUTH_GYRO_MIN_INTERVAL_MS, SENSOR_AUTH_GYRO_MAX_INTERVAL_MS),
+    Triple(rotationType, SENSOR_AUTH_ACCEL_MIN_INTERVAL_MS, SENSOR_AUTH_ACCEL_MAX_INTERVAL_MS),
+  )
+  var allPassed = true
+  val details = mutableListOf<String>()
+  val result = JsonObject()
+  specs.forEach { (type, minimumInterval, maximumInterval) ->
+    val rows = samples.filter { it.type == type }
+    val intervals = rows.zipWithNext().map { (previous, current) -> current.tMs - previous.tMs }
+    val nonIncreasing = intervals.count { it <= 0.0 }
+    val maxGap = intervals.maxOrNull() ?: 0.0
+    val medianInterval = median(intervals)
+    val enoughSamples = rows.size >= 10
+    val passed = enoughSamples && nonIncreasing == 0 &&
+      maxGap <= SENSOR_AUTH_MAX_GAP_MS &&
+      medianInterval >= minimumInterval && medianInterval <= maximumInterval
+    allPassed = allPassed && passed
+    val label = type.replaceFirstChar { it.uppercase() }
+    result.addProperty("stream${label}Passed", passed)
+    result.addProperty("stream${label}MedianIntervalMs", medianInterval)
+    result.addProperty("stream${label}MaxGapMs", maxGap)
+    result.addProperty("stream${label}NonIncreasingCount", nonIncreasing)
+    result.addProperty("stream${label}SampleCount", rows.size)
+    details.add("$type=$passed/med=$medianInterval/gap=$maxGap/nonIncreasing=$nonIncreasing")
+  }
+  result.addProperty("sectionPassed", allPassed)
+  result.addProperty("sectionDetail", "stream=$allPassed ${details.joinToString(" ")}")
+  return result
+}
+
+private fun evaluateLinearAccelerationConsistency(payload: JsonObject, samples: List<SensorSample>): JsonObject {
+  val accel = samples.filter { it.type == "accelerometer" }.sortedBy { it.tMs }
+  val gravity = samples.filter { it.type == "gravity" }.sortedBy { it.tMs }
+  val linear = samples.filter { it.type == "linearAcceleration" }.sortedBy { it.tMs }
+  val residuals = mutableListOf<Double>()
+  accel.forEach { accelSample ->
+    val gravitySample = nearestSample(gravity, accelSample.tMs)
+    val linearSample = nearestSample(linear, accelSample.tMs)
+    if (gravitySample != null && linearSample != null &&
+      kotlin.math.abs(gravitySample.tMs - accelSample.tMs) <= SENSOR_AUTH_MATCH_TOLERANCE_MS &&
+      kotlin.math.abs(linearSample.tMs - accelSample.tMs) <= SENSOR_AUTH_MATCH_TOLERANCE_MS
+    ) {
+      val dx = accelSample.x - gravitySample.x - linearSample.x
+      val dy = accelSample.y - gravitySample.y - linearSample.y
+      val dz = accelSample.z - gravitySample.z - linearSample.z
+      residuals.add(sqrt(dx * dx + dy * dy + dz * dz))
+    }
+  }
+  val medianResidual = median(residuals)
+  val p95Residual = percentile(residuals, 0.95)
+  val manufacturer = payload.getAsJsonObject("device")?.get("manufacturer")?.asString.orEmpty()
+  val enforce = manufacturer.equals("samsung", ignoreCase = true)
+  val measuredPass = residuals.size >= 10 && medianResidual <= SENSOR_AUTH_LINEAR_RESIDUAL_MAX
+  val passed = if (enforce) measuredPass else true
+  return JsonObject().apply {
+    addProperty("sectionPassed", passed)
+    addProperty("linearResidualMedian", medianResidual)
+    addProperty("linearResidualP95", p95Residual)
+    addProperty("linearResidualMatches", residuals.size)
+    addProperty("linearConsistencyEnforced", enforce)
+    addProperty("linearConsistencyMeasuredPass", measuredPass)
+    addProperty("sectionDetail", "linear=$passed enforced=$enforce measured=$measuredPass median=$medianResidual p95=$p95Residual matches=${residuals.size}")
+  }
+}
+
+private fun evaluateGyroRotationConsistency(samples: List<SensorSample>, taskReadyT: Double, tiltT: Double): JsonObject {
+  val gyro = samples.filter { it.type == "gyroscope" && it.tMs >= taskReadyT && it.tMs <= tiltT }.sortedBy { it.tMs }
+  val rotation = samples.filter {
+    (it.type == "gameRotation" || it.type == "rotation") && it.tMs >= taskReadyT && it.tMs <= tiltT
+  }.sortedBy { it.tMs }
+  if (gyro.size < 5 || rotation.size < 5) {
+    return JsonObject().apply {
+      addProperty("sectionPassed", false)
+      addProperty("gyroRotationErrorDeg", Double.NaN)
+      addProperty("gyroRotationNetDeg", 0.0)
+      addProperty("gyroRotationPathDeg", 0.0)
+      addProperty("sectionDetail", "gyroRotation=false insufficient samples gyro=${gyro.size} rotation=${rotation.size}")
+    }
+  }
+
+  val initialRotation = rotationVectorQuaternion(rotation.first())
+  val finalRotation = rotationVectorQuaternion(rotation.last())
+  val rotationNet = quaternionAngleDeg(quaternionMultiply(quaternionConjugate(initialRotation), finalRotation))
+  var integrated = initialRotation.copyOf()
+  var pathDeg = 0.0
+  for (index in 0 until gyro.size - 1) {
+    val current = gyro[index]
+    val next = gyro[index + 1]
+    val dtSeconds = (next.tMs - current.tMs) / 1000.0
+    if (dtSeconds <= 0.0) continue
+    val omega = doubleArrayOf(0.0, current.x, current.y, current.z)
+    val derivative = quaternionMultiply(integrated, omega)
+    integrated = quaternionNormalize(DoubleArray(4) { integrated[it] + 0.5 * dtSeconds * derivative[it] })
+    pathDeg += sqrt(current.x * current.x + current.y * current.y + current.z * current.z) * dtSeconds * 180.0 / kotlin.math.PI
+  }
+  val error = quaternionAngleDeg(quaternionMultiply(quaternionConjugate(integrated), finalRotation))
+  val allowedError = SENSOR_AUTH_GYRO_ERROR_BASE_DEG + SENSOR_AUTH_GYRO_ERROR_NET_FRACTION * rotationNet
+  val pathPassed = pathDeg >= SENSOR_AUTH_GYRO_PATH_MIN_NET_RATIO * rotationNet
+  val errorPassed = error <= allowedError
+  val passed = pathPassed && errorPassed
+  return JsonObject().apply {
+    addProperty("sectionPassed", passed)
+    addProperty("gyroRotationErrorDeg", error)
+    addProperty("gyroRotationAllowedErrorDeg", allowedError)
+    addProperty("gyroRotationNetDeg", rotationNet)
+    addProperty("gyroRotationPathDeg", pathDeg)
+    addProperty("gyroRotationPathPassed", pathPassed)
+    addProperty("gyroRotationErrorPassed", errorPassed)
+    addProperty("sectionDetail", "gyroRotation=$passed errorDeg=$error allowed=$allowedError pathDeg=$pathDeg netDeg=$rotationNet")
+  }
+}
+
+private fun nearestSample(rows: List<SensorSample>, targetMs: Double): SensorSample? {
+  if (rows.isEmpty()) return null
+  var low = 0
+  var high = rows.size - 1
+  while (low < high) {
+    val middle = (low + high) / 2
+    if (rows[middle].tMs < targetMs) low = middle + 1 else high = middle
+  }
+  val after = rows[low]
+  val before = if (low > 0) rows[low - 1] else after
+  return if (kotlin.math.abs(after.tMs - targetMs) < kotlin.math.abs(before.tMs - targetMs)) after else before
+}
+
+private fun median(values: List<Double>): Double {
+  if (values.isEmpty()) return 0.0
+  val sorted = values.sorted()
+  val middle = sorted.size / 2
+  return if (sorted.size % 2 == 0) (sorted[middle - 1] + sorted[middle]) / 2.0 else sorted[middle]
+}
+
+private fun percentile(values: List<Double>, fraction: Double): Double {
+  if (values.isEmpty()) return 0.0
+  val sorted = values.sorted()
+  val index = min(sorted.size - 1, max(0, ((sorted.size - 1) * fraction).toInt()))
+  return sorted[index]
+}
+
+private fun rotationVectorQuaternion(sample: SensorSample): DoubleArray {
+  val x = sample.x
+  val y = sample.y
+  val z = sample.z
+  val w = sample.w ?: sqrt(max(0.0, 1.0 - x * x - y * y - z * z))
+  return quaternionNormalize(doubleArrayOf(w, x, y, z))
+}
+
+private fun quaternionMultiply(a: DoubleArray, b: DoubleArray): DoubleArray {
+  val aw = a[0]
+  val ax = a[1]
+  val ay = a[2]
+  val az = a[3]
+  val bw = b[0]
+  val bx = b[1]
+  val by = b[2]
+  val bz = b[3]
+  return doubleArrayOf(
+    aw * bw - ax * bx - ay * by - az * bz,
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+  )
+}
+
+private fun quaternionConjugate(q: DoubleArray) = doubleArrayOf(q[0], -q[1], -q[2], -q[3])
+
+private fun quaternionNormalize(q: DoubleArray): DoubleArray {
+  val magnitude = sqrt(q.sumOf { it * it })
+  return if (magnitude > 0.0) DoubleArray(4) { q[it] / magnitude } else doubleArrayOf(1.0, 0.0, 0.0, 0.0)
+}
+
+private fun quaternionAngleDeg(q: DoubleArray): Double {
+  val normalized = quaternionNormalize(q)
+  val w = max(-1.0, min(1.0, kotlin.math.abs(normalized[0])))
+  return 2.0 * acos(w) * 180.0 / kotlin.math.PI
 }
 
 private fun evaluateBuzzResponse(samples: List<SensorSample>, buzzT: Double, pattern: List<Long>): JsonObject {
