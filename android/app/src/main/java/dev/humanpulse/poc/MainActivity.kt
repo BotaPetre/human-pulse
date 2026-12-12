@@ -81,6 +81,8 @@ class MainActivity : Activity(), SensorEventListener {
   private var sessionId = ""
   private var direction = "right"
   private var rotationSensor: Sensor? = null
+  private var proximitySensor: Sensor? = null
+  private var savedScreenBrightness: Float? = null
   private var baselineRot: FloatArray? = null
   private var tiltAboveSinceNs: Long? = null
   private var tiltPeakDeg = 0.0
@@ -108,6 +110,7 @@ class MainActivity : Activity(), SensorEventListener {
   }
 
   override fun onDestroy() {
+    restoreScreenBrightness()
     sensors.unregisterListener(this)
     io.shutdownNow()
     super.onDestroy()
@@ -151,7 +154,26 @@ class MainActivity : Activity(), SensorEventListener {
     setOnClickListener { onClick() }
   }
 
+  private fun dimScreenForPlacement() {
+    if (savedScreenBrightness == null) savedScreenBrightness = window.attributes.screenBrightness
+    val attributes = window.attributes
+    attributes.screenBrightness = 0.01f
+    window.attributes = attributes
+    root.setBackgroundColor(Color.BLACK)
+  }
+
+  private fun restoreScreenBrightness() {
+    savedScreenBrightness?.let {
+      val attributes = window.attributes
+      attributes.screenBrightness = it
+      window.attributes = attributes
+    }
+    savedScreenBrightness = null
+    root.setBackgroundColor(Color.rgb(17, 19, 24))
+  }
+
   private fun showIntro() {
+    restoreScreenBrightness()
     state = RunState.INTRO
     root.removeAllViews()
     val layout = column()
@@ -221,7 +243,8 @@ class MainActivity : Activity(), SensorEventListener {
     sensors.getDefaultSensor(Sensor.TYPE_LIGHT)?.let {
       sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
     }
-    sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {
+    proximitySensor = sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY)
+    proximitySensor?.let {
       sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
     }
   }
@@ -324,11 +347,8 @@ class MainActivity : Activity(), SensorEventListener {
     if (state != RunState.PLACE) return
     state = RunState.FINISHING
     logEvent("placed")
+    dimScreenForPlacement()
     root.removeAllViews()
-    val layout = column()
-    layout.addView(text("Please wait...", 28f))
-    layout.addView(muted("Keep the phone on the table for a moment."))
-    root.addView(layout)
 
     val pattern = buzzPatternMs.copyOf()
     logEvent("buzz")
@@ -383,7 +403,14 @@ class MainActivity : Activity(), SensorEventListener {
         .put("model", Build.MODEL)
         .put("device", Build.DEVICE)
         .put("sdk", Build.VERSION.SDK_INT)
-        .put("securityPatch", Build.VERSION.SECURITY_PATCH))
+        .put("securityPatch", Build.VERSION.SECURITY_PATCH)
+        .put("proximitySensor", proximitySensor?.let { sensor ->
+          JSONObject()
+            .put("name", sensor.name)
+            .put("vendor", sensor.vendor)
+            .put("maximumRange", sensor.maximumRange.toDouble())
+            .put("reportingMode", sensor.reportingMode)
+        } ?: JSONObject.NULL))
       .put("events", eventJson)
       .put("touchEvents", touchJson)
       .put("run", JSONObject()
@@ -644,6 +671,7 @@ class MainActivity : Activity(), SensorEventListener {
   }
 
   private fun showDone(ok: Boolean, detail: String) {
+    restoreScreenBrightness()
     if (ok) playCompletionChime()
     state = RunState.DONE
     root.removeAllViews()

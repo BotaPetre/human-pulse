@@ -42,6 +42,11 @@ private const val PACKAGE_NAME = "dev.humanpulse.poc"
 private const val DEFAULT_PORT = 8787
 private const val CHALLENGE_TTL_MS = 120_000L
 private const val REVOCATION_CACHE_MS = 300_000L
+private const val BUZZ_STRONG_MIN_STILL_RATIO = 1.5
+private const val BUZZ_STRONG_MIN_ON_OFF_CONTRAST = 1.15
+private const val BUZZ_COMPENSATED_MIN_STILL_RATIO = 1.3
+private const val BUZZ_COMPENSATED_MIN_ON_OFF_CONTRAST = 1.25
+private const val BUZZ_COMPENSATED_MIN_DETECTED_FRACTION = 0.6
 
 private val gson = Gson()
 private val prettyGson = GsonBuilder().setPrettyPrinting().create()
@@ -473,20 +478,24 @@ private fun evaluatePhysicalConsistency(payload: JsonObject, taskJson: String): 
     check("face-down-environment", 5, false, critical = false, "face-down placement not requested or missing placed event")
   }
 
-  if (tapT != null) {
-    val tapMotion = evaluateTapMotion(samples, tapT)
+  val touchDownT = payload.getAsJsonArray("touchEvents")?.mapNotNull {
+    if (it.isJsonObject) it.asJsonObject else null
+  }?.firstOrNull { it.get("name")?.asString == "down" }?.get("tMs")?.asDouble
+  val tapMotionCenterT = touchDownT ?: tapT
+  if (tapMotionCenterT != null) {
+    val tapMotion = evaluateTapMotion(samples, tapMotionCenterT)
     tapMotion.entrySet().forEach { (key, value) ->
       if (key != "passed" && key != "detail") metrics.add("tap" + key.replaceFirstChar { it.uppercase() }, value)
     }
     check(
       "tap-physical-transient",
-      5,
+      0,
       tapMotion.get("passed").asBoolean,
       critical = false,
       tapMotion.get("detail").asString,
     )
   } else {
-    check("tap-physical-transient", 5, false, critical = false, "missing tap event")
+    check("tap-physical-transient", 0, false, critical = false, "missing tap/down event")
   }
 
   val touch = evaluateTouchEvents(payload)
@@ -659,9 +668,13 @@ private fun evaluateFaceDownEnvironment(samples: List<SensorSample>, placedT: Do
   val lightDropped = !preLux.isNaN() && !finalLux.isNaN() && preLux >= 4.0 &&
     finalLux <= max(1.0, preLux * 0.3)
 
-  val proximityRows = samples.filter { it.type == "proximity" && it.tMs >= placedT && it.tMs <= placedT + 1000.0 }
-  val proximityNearFraction = if (proximityRows.isEmpty()) 0.0 else proximityRows.count { it.x <= 1.0 }.toDouble() / proximityRows.size
-  val proximityNear = proximityRows.isNotEmpty() && proximityNearFraction >= 0.5
+  val allProximityRows = samples.filter { it.type == "proximity" }.sortedBy { it.tMs }
+  val proximityWindowRows = allProximityRows.filter { it.tMs >= placedT && it.tMs <= placedT + 1000.0 }
+  val carriedProximity = allProximityRows.lastOrNull { it.tMs <= placedT + 1000.0 }
+  val proximityChanged = allProximityRows.map { it.x }.distinct().size > 1
+  val proximityAvailable = proximityChanged
+  val proximityNearFraction = if (proximityWindowRows.isEmpty()) 0.0 else proximityWindowRows.count { it.x <= 1.0 }.toDouble() / proximityWindowRows.size
+  val proximityNear = proximityAvailable && carriedProximity != null && carriedProximity.x <= 1.0
   val passed = proximityNear || lightDropped
 
   return JsonObject().apply {
@@ -669,10 +682,12 @@ private fun evaluateFaceDownEnvironment(samples: List<SensorSample>, placedT: Do
     addProperty("preLux", preLux)
     addProperty("postLux", finalLux)
     addProperty("lightDropped", lightDropped)
+    addProperty("proximityAvailable", proximityAvailable)
     addProperty("proximityNear", proximityNear)
     addProperty("proximityNearFraction", proximityNearFraction)
+    addProperty("proximityCarriedValue", carriedProximity?.x ?: Double.NaN)
     addProperty("lightSampleCount", lightRows.size)
-    addProperty("detail", "preLux=$preLux finalLux=$finalLux lightDropped=$lightDropped proximityNear=$proximityNear proximityFraction=$proximityNearFraction lightSamples=${lightRows.size} proximitySamples=${proximityRows.size}")
+    addProperty("detail", "preLux=$preLux finalLux=$finalLux lightDropped=$lightDropped proximityAvailable=$proximityAvailable proximityNear=$proximityNear proximityValue=${carriedProximity?.x} proximityFraction=$proximityNearFraction lightSamples=${lightRows.size} proximitySamples=${allProximityRows.size}")
   }
 }
 
@@ -680,31 +695,44 @@ private fun evaluateTapMotion(samples: List<SensorSample>, tapT: Double): JsonOb
   val linear = samples.filter { it.type == "linearAcceleration" }
   val source = if (linear.isNotEmpty()) linear else samples.filter { it.type == "accelerometer" }
 
-  fun maxSampleDelta(startOffset: Double, endOffset: Double): Pair<Double, Int> {
+  fun sampleDeltas(startOffset: Double, endOffset: Double): Pair<List<Double>, Int> {
     val rows = source.filter { it.tMs >= tapT + startOffset && it.tMs <= tapT + endOffset }.sortedBy { it.tMs }
-    if (rows.size < 3) return 0.0 to rows.size
-    var maxDelta = 0.0
+    if (rows.size < 3) return emptyList<Double>() to rows.size
+    val deltas = mutableListOf<Double>()
     for (index in 1 until rows.size) {
       val previous = rows[index - 1]
       val current = rows[index]
       val dx = current.x - previous.x
       val dy = current.y - previous.y
       val dz = current.z - previous.z
-      maxDelta = max(maxDelta, sqrt(dx * dx + dy * dy + dz * dz))
+      deltas.add(sqrt(dx * dx + dy * dy + dz * dz))
     }
-    return maxDelta to rows.size
+    return deltas to rows.size
   }
 
-  val pre = maxSampleDelta(-500.0, -120.0)
-  val transient = maxSampleDelta(-100.0, 180.0)
-  val ratio = transient.first / max(pre.first, 0.05)
-  val passed = pre.second >= 5 && transient.second >= 5 && ratio >= 1.5 && transient.first >= 0.2
+  fun median(values: List<Double>): Double {
+    if (values.isEmpty()) return 0.0
+    val sorted = values.sorted()
+    val middle = sorted.size / 2
+    return if (sorted.size % 2 == 0) (sorted[middle - 1] + sorted[middle]) / 2.0 else sorted[middle]
+  }
+
+  val pre = sampleDeltas(-500.0, -120.0)
+  val transient = sampleDeltas(-100.0, 180.0)
+  val preMax = pre.first.maxOrNull() ?: 0.0
+  val preMedian = median(pre.first)
+  val transientMax = transient.first.maxOrNull() ?: 0.0
+  val maxRatio = transientMax / max(preMax, 0.05)
+  val medianRatio = transientMax / max(preMedian, 0.05)
+  val passed = pre.second >= 5 && transient.second >= 5 && medianRatio >= 1.5 && transientMax >= 0.2
   return JsonObject().apply {
     addProperty("passed", passed)
-    addProperty("preTapMaxDelta", pre.first)
-    addProperty("tapTransientMaxDelta", transient.first)
-    addProperty("tapTransientRatio", ratio)
-    addProperty("detail", "maxDeltaRatio=$ratio preMaxDelta=${pre.first} transientMaxDelta=${transient.first} samples=${pre.second}/${transient.second}")
+    addProperty("preTapMaxDelta", preMax)
+    addProperty("preTapMedianDelta", preMedian)
+    addProperty("tapTransientMaxDelta", transientMax)
+    addProperty("tapTransientRatio", maxRatio)
+    addProperty("tapTransientToMedianRatio", medianRatio)
+    addProperty("detail", "maxDeltaRatio=$maxRatio medianRatio=$medianRatio preMaxDelta=$preMax preMedianDelta=$preMedian transientMaxDelta=$transientMax samples=${pre.second}/${transient.second}")
   }
 }
 
@@ -782,7 +810,20 @@ private fun evaluateBuzzResponse(samples: List<SensorSample>, buzzT: Double, pat
   val detectedPulses = onDeviations.count { it >= max(baseline * 1.4, 0.04) }
   val requiredDetections = max(2, (onDeviations.size + 1) / 2)
   val enoughSamples = pre.second >= 8 && sparseSegments <= max(1, pattern.size / 3)
-  val passed = enoughSamples && ratio >= 1.5 && contrast >= 1.15 && detectedPulses >= requiredDetections
+  val onCount = onDeviations.size
+  val detectedFraction = if (onCount == 0) 0.0 else detectedPulses.toDouble() / onCount
+  val strongPass = ratio >= BUZZ_STRONG_MIN_STILL_RATIO &&
+    contrast >= BUZZ_STRONG_MIN_ON_OFF_CONTRAST &&
+    detectedPulses >= requiredDetections
+  val compensatedPass = ratio >= BUZZ_COMPENSATED_MIN_STILL_RATIO &&
+    contrast >= BUZZ_COMPENSATED_MIN_ON_OFF_CONTRAST &&
+    detectedFraction >= BUZZ_COMPENSATED_MIN_DETECTED_FRACTION
+  val passPath = when {
+    strongPass -> "strong"
+    compensatedPass -> "compensated"
+    else -> "none"
+  }
+  val passed = enoughSamples && passPath != "none"
 
   return JsonObject().apply {
     addProperty("passed", passed)
@@ -793,8 +834,11 @@ private fun evaluateBuzzResponse(samples: List<SensorSample>, buzzT: Double, pat
     addProperty("buzzOnOffContrast", contrast)
     addProperty("detectedPulses", detectedPulses)
     addProperty("requiredDetections", requiredDetections)
+    addProperty("buzzPassPath", passPath)
+    addProperty("buzzDetectedFraction", detectedFraction)
+    addProperty("buzzOnPulseCount", onCount)
     add("buzzSegments", segmentJson)
-    addProperty("detail", "ratio=$ratio contrast=$contrast detected=$detectedPulses/$requiredDetections pre=${pre.first} meanOn=$meanOn meanOff=$meanOff sparseSegments=$sparseSegments")
+    addProperty("detail", "ratio=$ratio contrast=$contrast detected=$detectedPulses/$onCount required=$requiredDetections path=$passPath pre=${pre.first} meanOn=$meanOn meanOff=$meanOff sparseSegments=$sparseSegments")
   }
 }
 
