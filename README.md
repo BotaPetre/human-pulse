@@ -34,7 +34,25 @@ curl -k https://localhost/ping
 ```
 
 Settings (env): `HP_PORT` (default 8787), `HP_HOST` (default `0.0.0.0`),
-`HP_BODY_LIMIT_BYTES` (default 2 MiB), and `HP_DOMAIN` for Caddy.
+`HP_BODY_LIMIT_BYTES` (default 2 MiB), `HP_DEVICE_PROOF_URL` (default
+`http://127.0.0.1:8788`), `HP_DEVICE_PROOF_TIMEOUT_MS` (default 2000), and
+`HP_DOMAIN` for Caddy.
+
+## Device proof
+
+[`device-proof/`](device-proof/) is a small internal service (Kotlin, Java 21)
+that checks an Android phone's chip proof (key attestation) with Google's
+library and reports what the chip vouched for. Only the API calls it. In Docker
+Compose it starts with the rest.
+
+Run it locally (port 8788, needs Java 21):
+
+```bash
+cd device-proof
+./gradlew run
+```
+
+Settings (env): `HP_PORT` (default 8788).
 
 ## Demo
 

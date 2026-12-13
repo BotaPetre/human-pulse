@@ -20,3 +20,20 @@ export function readPositiveInteger(
 
   return parsedValue;
 }
+
+/**
+ * A mistyped URL would otherwise only show up on the first real request; checking it at startup
+ * fails right away, with the setting's name in the error.
+ */
+export function readUrl(env: NodeJS.ProcessEnv, name: string, fallback: string): string {
+  const rawValue = env[name];
+  if (rawValue === undefined || rawValue === '') {
+    return fallback;
+  }
+
+  if (!URL.canParse(rawValue)) {
+    throw new Error(`${name} must be a URL, got "${rawValue}"`);
+  }
+
+  return rawValue;
+}
