@@ -1,0 +1,5 @@
+{$HP_DOMAIN} {
+	# /ping is only for Docker's health check inside the container
+	respond /ping 404
+	reverse_proxy api:8787
+}
