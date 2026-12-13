@@ -17,11 +17,11 @@ WORKDIR /app
 ENV HP_HOST=0.0.0.0
 ENV HP_PORT=8788
 
-COPY --from=build /src/build/install/device-proof ./
+COPY --from=build /src/build/install/android-device-proof ./
 
-RUN adduser -D -H device-proof
-USER device-proof
+RUN adduser -D -H android-device-proof
+USER android-device-proof
 EXPOSE ${HP_PORT}
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -Y off -qO- "http://127.0.0.1:${HP_PORT}/ping" || exit 1
 
-CMD ["bin/device-proof"]
+CMD ["bin/android-device-proof"]

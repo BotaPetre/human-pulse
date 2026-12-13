@@ -1,12 +1,12 @@
-package dev.humanpulse.deviceproof.api
+package dev.humanpulse.deviceproof.android.api
 
 import com.google.gson.Gson
 import com.google.gson.JsonParseException
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpHandler
-import dev.humanpulse.deviceproof.services.Facts
-import dev.humanpulse.deviceproof.services.Inspection
-import dev.humanpulse.deviceproof.services.InspectService
+import dev.humanpulse.deviceproof.android.services.Facts
+import dev.humanpulse.deviceproof.android.services.Inspection
+import dev.humanpulse.deviceproof.android.services.InspectService
 import java.io.ByteArrayInputStream
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate

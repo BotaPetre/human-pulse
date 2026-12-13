@@ -1,6 +1,6 @@
-package dev.humanpulse.deviceproof
+package dev.humanpulse.deviceproof.android
 
-import dev.humanpulse.deviceproof.utils.readPositiveInteger
+import dev.humanpulse.deviceproof.android.utils.readPositiveInteger
 
 data class ServerConfig(val host: String, val port: Int)
 

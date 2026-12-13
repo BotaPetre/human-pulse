@@ -1,4 +1,4 @@
-package dev.humanpulse.deviceproof.utils
+package dev.humanpulse.deviceproof.android.utils
 
 /**
  * Env vars are always strings; this turns one into a number once, at startup, and fails loudly on

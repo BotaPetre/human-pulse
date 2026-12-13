@@ -33,14 +33,14 @@ export function loadServerConfig(env: NodeJS.ProcessEnv): IServerConfig {
 }
 
 /**
- * Where the Kotlin device-proof service lives and how long to wait for it. Locally it runs next to
- * the api on 127.0.0.1; in Docker, Compose points this at the device-proof container.
+ * Where the Kotlin android-device-proof service lives and how long to wait for it. Locally it runs next to
+ * the api on 127.0.0.1; in Docker, Compose points this at the android-device-proof container.
  */
 export function loadDeviceProofConfig(env: NodeJS.ProcessEnv): IDeviceProofConfig {
-  const url = readUrl(env, 'HP_DEVICE_PROOF_URL', DEFAULT_DEVICE_PROOF_URL);
+  const url = readUrl(env, 'HP_ANDROID_DEVICE_PROOF_URL', DEFAULT_DEVICE_PROOF_URL);
   const timeoutMs = readPositiveInteger(
     env,
-    'HP_DEVICE_PROOF_TIMEOUT_MS',
+    'HP_ANDROID_DEVICE_PROOF_TIMEOUT_MS',
     DEFAULT_DEVICE_PROOF_TIMEOUT_MS,
   );
 

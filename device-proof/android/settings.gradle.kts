@@ -13,4 +13,4 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "device-proof"
+rootProject.name = "android-device-proof"

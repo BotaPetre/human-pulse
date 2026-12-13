@@ -1,10 +1,10 @@
-package dev.humanpulse.deviceproof
+package dev.humanpulse.deviceproof.android
 
 import com.sun.net.httpserver.HttpServer
-import dev.humanpulse.deviceproof.api.InspectController
-import dev.humanpulse.deviceproof.api.PingController
-import dev.humanpulse.deviceproof.clients.RevocationListClient
-import dev.humanpulse.deviceproof.services.InspectService
+import dev.humanpulse.deviceproof.android.api.InspectController
+import dev.humanpulse.deviceproof.android.api.PingController
+import dev.humanpulse.deviceproof.android.clients.RevocationListClient
+import dev.humanpulse.deviceproof.android.services.InspectService
 import java.net.InetSocketAddress
 import java.util.concurrent.Executors
 
@@ -36,5 +36,5 @@ fun main() {
   Runtime.getRuntime().addShutdownHook(Thread { server.stop(SHUTDOWN_GRACE_SECONDS) })
 
   server.start()
-  System.err.println("device-proof listening on ${config.host}:${config.port}")
+  System.err.println("android-device-proof listening on ${config.host}:${config.port}")
 }

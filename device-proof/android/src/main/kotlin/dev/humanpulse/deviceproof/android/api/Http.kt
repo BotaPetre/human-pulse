@@ -1,4 +1,4 @@
-package dev.humanpulse.deviceproof.api
+package dev.humanpulse.deviceproof.android.api
 
 import com.google.gson.Gson
 import com.sun.net.httpserver.HttpExchange

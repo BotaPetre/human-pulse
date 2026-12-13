@@ -1,3 +1,7 @@
+/*
+ * The bridge from the api to the small Kotlin app in device-proof/android/, which checks an Android
+ * phone's chip proof. That app is internal: only the api can reach it, never the internet.
+ */
 import type { IDeviceProofConfig } from '../config.ts';
 
 export interface IDeviceProofApp {
@@ -5,7 +9,7 @@ export interface IDeviceProofApp {
   version: number;
 }
 
-/** What the phone's chip vouched for, as reported by device-proof. The api decides what to accept. */
+/** What the phone's chip vouched for, as reported by android-device-proof. The api decides what to accept. */
 export interface IDeviceProofFacts {
   securityLevel: 'TRUSTED_ENVIRONMENT' | 'STRONG_BOX';
   deviceLocked: boolean;
@@ -33,7 +37,7 @@ export type DeviceProofInspection =
 const UNAVAILABLE_REASON = 'device-proof-unavailable';
 
 /**
- * The api's only way to ask the Kotlin device-proof service whether a phone's chip proof is genuine.
+ * The api's only way to ask the Kotlin android-device-proof app whether a phone's chip proof is genuine.
  * If the service is slow, down or answers something unexpected, the phone counts as rejected: no
  * chip proof, no token.
  */

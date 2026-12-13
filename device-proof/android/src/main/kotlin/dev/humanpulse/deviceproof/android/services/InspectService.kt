@@ -1,11 +1,11 @@
-package dev.humanpulse.deviceproof.services
+package dev.humanpulse.deviceproof.android.services
 
 import com.android.keyattestation.verifier.GoogleTrustAnchors
 import com.android.keyattestation.verifier.KeyDescription
 import com.android.keyattestation.verifier.VerificationResult
 import com.android.keyattestation.verifier.Verifier
 import com.android.keyattestation.verifier.challengecheckers.ChallengeMatcher
-import dev.humanpulse.deviceproof.clients.RevocationListClient
+import dev.humanpulse.deviceproof.android.clients.RevocationListClient
 import java.security.cert.X509Certificate
 import java.time.Instant
 import java.util.Base64

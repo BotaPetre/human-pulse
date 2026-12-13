@@ -13,6 +13,6 @@ kotlin {
 }
 
 application {
-  applicationName = "device-proof"
-  mainClass.set("dev.humanpulse.deviceproof.MainKt")
+  applicationName = "android-device-proof"
+  mainClass.set("dev.humanpulse.deviceproof.android.MainKt")
 }

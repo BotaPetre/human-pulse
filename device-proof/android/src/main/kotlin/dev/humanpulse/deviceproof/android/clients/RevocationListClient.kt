@@ -1,4 +1,4 @@
-package dev.humanpulse.deviceproof.clients
+package dev.humanpulse.deviceproof.android.clients
 
 import com.android.keyattestation.verifier.getRevocationStatusFromWeb
 import java.net.HttpURLConnection
