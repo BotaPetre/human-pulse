@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "human-pulse-attestation-poc"
-include("server", "android:app")
+include("android:app")
