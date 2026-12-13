@@ -12,6 +12,30 @@ belong to different people.
 
 **Status:** early research. Not ready for production use.
 
+## API server
+
+[`api/`](api/) is the HumanPulse server (Node 26 + TypeScript + Fastify). Work in
+progress: so far it only answers `GET /ping`.
+
+Run it locally (port 8787):
+
+```bash
+cd api
+npm install
+npm run dev
+```
+
+Run it with HTTPS in Docker (Caddy in front of the API):
+
+```bash
+cd deploy
+HP_DOMAIN=localhost docker compose up --build
+curl -k https://localhost/ping
+```
+
+Settings (env): `HP_PORT` (default 8787), `HP_HOST` (default `0.0.0.0`),
+`HP_BODY_LIMIT_BYTES` (default 2 MiB), and `HP_DOMAIN` for Caddy.
+
 ## Demo
 
 [`demo/`](demo/) has a browser test page for Android Chrome that you run
