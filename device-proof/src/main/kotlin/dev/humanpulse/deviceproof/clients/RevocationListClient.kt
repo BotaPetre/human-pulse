@@ -6,13 +6,13 @@ import java.net.URI
 
 private const val REVOCATION_LIST_URL = "https://android.googleapis.com/attestation/status"
 private const val DOWNLOAD_TIMEOUT_MS = 5_000
-private const val REFRESH_INTERVAL_MS = 60 * 60 * 1000L
-// After a failed download, try again sooner than the normal hour
+private const val REFRESH_INTERVAL_MS = 12 * 60 * 60 * 1000L
+// After a failed download, try again sooner than the normal 12 hours
 private const val RETRY_INTERVAL_MS = 5 * 60 * 1000L
 
 /**
  * Google publishes the serial numbers of revoked chips (leaked or broken keys) as one public file.
- * Downloading it on every request would be slow and hammer Google, so we keep a copy for an hour.
+ * Downloading it on every request would be slow and hammer Google, so we keep a copy for 12 hours.
  * If a refresh fails, the previous copy is kept: slightly stale is better than refusing every phone.
  */
 class RevocationListClient(
