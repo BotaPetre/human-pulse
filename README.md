@@ -52,7 +52,8 @@ cd device-proof
 ./gradlew run
 ```
 
-Settings (env): `HP_PORT` (default 8788).
+Settings (env): `HP_PORT` (default 8788), `HP_HOST` (default `127.0.0.1`;
+the Docker image sets `0.0.0.0`).
 
 ## Demo
 

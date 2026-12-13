@@ -2,8 +2,10 @@ package dev.humanpulse.deviceproof
 
 import dev.humanpulse.deviceproof.utils.readPositiveInteger
 
-data class ServerConfig(val port: Int)
+data class ServerConfig(val host: String, val port: Int)
 
+// Only this machine by default; the Docker image sets 0.0.0.0 so the api container can reach it
+private const val DEFAULT_HOST = "127.0.0.1"
 private const val DEFAULT_PORT = 8788
 
 /**
@@ -11,7 +13,8 @@ private const val DEFAULT_PORT = 8788
  * the self-hosted setup, and a bad value stops startup instead of running with a surprise default.
  */
 fun loadServerConfig(env: Map<String, String>): ServerConfig {
+  val host = env["HP_HOST"].orEmpty().ifEmpty { DEFAULT_HOST }
   val port = readPositiveInteger(env, "HP_PORT", DEFAULT_PORT)
 
-  return ServerConfig(port)
+  return ServerConfig(host, port)
 }

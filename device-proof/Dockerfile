@@ -14,6 +14,7 @@ RUN ./gradlew --no-daemon --quiet installDist
 FROM eclipse-temurin:21-jre-alpine
 
 WORKDIR /app
+ENV HP_HOST=0.0.0.0
 ENV HP_PORT=8788
 
 COPY --from=build /src/build/install/device-proof ./
