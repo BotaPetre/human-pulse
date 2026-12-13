@@ -2,11 +2,13 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    # Open to the internet: HTTP (for certificate setup) and HTTPS
     ports:
       - '80:80'
       - '443:443'
     environment:
       HP_DOMAIN: ${HP_DOMAIN:-localhost}
+    # Kept between restarts, so Caddy doesn't request new certificates each time
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -17,6 +19,7 @@ services:
   api:
     build: ../api
     restart: unless-stopped
+    # Reachable only by other containers here (Caddy), not from the internet
     expose:
       - '8787'
 

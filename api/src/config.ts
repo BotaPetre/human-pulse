@@ -1,4 +1,4 @@
-export interface IConfig {
+export interface IServerConfig {
   host: string;
   port: number;
   bodyLimitBytes: number;
@@ -10,10 +10,10 @@ const DEFAULT_PORT = 8787;
 const DEFAULT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
 
 /**
- * Settings come from env vars so the same Docker image serves both the hosted and the
+ * Server settings (address, port, max request size) come from env vars so the same Docker image serves both the hosted and the
  * self-hosted setup. A bad value stops startup instead of running with a surprise default.
  */
-export function loadConfig(env: NodeJS.ProcessEnv): IConfig {
+export function loadServerConfig(env: NodeJS.ProcessEnv): IServerConfig {
   const host = env.HP_HOST || DEFAULT_HOST;
   const port = readPositiveInteger(env, 'HP_PORT', DEFAULT_PORT);
   const bodyLimitBytes = readPositiveInteger(env, 'HP_BODY_LIMIT_BYTES', DEFAULT_BODY_LIMIT_BYTES);
