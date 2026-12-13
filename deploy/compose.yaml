@@ -13,6 +13,8 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      - front
     depends_on:
       - api
 
@@ -22,6 +24,27 @@ services:
     # Reachable only by other containers here (Caddy), not from the internet
     expose:
       - '8787'
+    environment:
+      HP_ANDROID_DEVICE_PROOF_URL: http://android-device-proof:8788
+    networks:
+      - front
+      - back
+    depends_on:
+      - android-device-proof
+
+  android-device-proof:
+    build: ../device-proof/android
+    restart: unless-stopped
+    # Only on the "back" network, so only the api can reach it (not Caddy, not the internet)
+    expose:
+      - '8788'
+    networks:
+      - back
+
+# Two private networks: Caddy and the api share "front", the api and android-device-proof share "back"
+networks:
+  front:
+  back:
 
 volumes:
   caddy_data:
