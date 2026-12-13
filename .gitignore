@@ -2,4 +2,3 @@
 .kotlin/
 **/build/
 local.properties
-server/logs/
