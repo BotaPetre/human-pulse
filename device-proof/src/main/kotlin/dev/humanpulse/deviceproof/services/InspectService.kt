@@ -19,9 +19,12 @@ data class Facts(
   val deviceLocked: Boolean,
   val verifiedBootState: String,
   val verifiedBootKey: String?,
+  val verifiedBootHash: String?,
   val apps: List<AppFact>,
   val appSigningCertSha256: List<String>,
   val brand: String?,
+  val device: String?,
+  val product: String?,
   val manufacturer: String?,
   val model: String?,
   val osVersion: Long?,
@@ -88,15 +91,21 @@ class InspectService(revocationList: RevocationListClient) {
     val osVersion = hardware?.osVersion ?: software?.osVersion
     val osPatchLevel = hardware?.osPatchLevel ?: software?.osPatchLevel
     val verifiedBootKey = hardware?.rootOfTrust?.verifiedBootKey?.toByteArray()
+    // Older chips send an empty hash instead of leaving it out
+    val rawBootHash = hardware?.rootOfTrust?.verifiedBootHash?.toByteArray()
+    val verifiedBootHash = rawBootHash?.takeIf { it.isNotEmpty() }
 
     return Facts(
       securityLevel = result.securityLevel.name,
       deviceLocked = result.deviceLocked,
       verifiedBootState = result.verifiedBootState.name,
       verifiedBootKey = verifiedBootKey?.let { hex.formatHex(it) },
+      verifiedBootHash = verifiedBootHash?.let { hex.formatHex(it) },
       apps = apps,
       appSigningCertSha256 = appSigningCertSha256,
       brand = result.attestedDeviceIds.brand,
+      device = result.attestedDeviceIds.device,
+      product = result.attestedDeviceIds.product,
       manufacturer = result.attestedDeviceIds.manufacturer,
       model = result.attestedDeviceIds.model,
       osVersion = osVersion?.toLong(),

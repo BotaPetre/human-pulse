@@ -11,9 +11,12 @@ export interface IDeviceProofFacts {
   deviceLocked: boolean;
   verifiedBootState: 'VERIFIED' | 'SELF_SIGNED' | 'UNVERIFIED' | 'FAILED';
   verifiedBootKey?: string;
+  verifiedBootHash?: string;
   apps: IDeviceProofApp[];
   appSigningCertSha256: string[];
   brand?: string;
+  device?: string;
+  product?: string;
   manufacturer?: string;
   model?: string;
   osVersion?: number;
