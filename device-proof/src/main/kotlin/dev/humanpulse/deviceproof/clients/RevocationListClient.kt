@@ -1,7 +1,11 @@
 package dev.humanpulse.deviceproof.clients
 
-import com.android.keyattestation.verifier.getGoogleRevocationStatusFromWeb
+import com.android.keyattestation.verifier.getRevocationStatusFromWeb
+import java.net.HttpURLConnection
+import java.net.URI
 
+private const val REVOCATION_LIST_URL = "https://android.googleapis.com/attestation/status"
+private const val DOWNLOAD_TIMEOUT_MS = 5_000
 private const val REFRESH_INTERVAL_MS = 60 * 60 * 1000L
 // After a failed download, try again sooner than the normal hour
 private const val RETRY_INTERVAL_MS = 5 * 60 * 1000L
@@ -12,7 +16,7 @@ private const val RETRY_INTERVAL_MS = 5 * 60 * 1000L
  * If a refresh fails, the previous copy is kept: slightly stale is better than refusing every phone.
  */
 class RevocationListClient(
-  private val download: () -> Set<String> = ::getGoogleRevocationStatusFromWeb
+  private val download: () -> Set<String> = ::downloadRevocationList
 ) {
   @Volatile private var revokedSerials: Set<String>? = null
   @Volatile private var nextRefreshAtMs = 0L
@@ -54,5 +58,20 @@ class RevocationListClient(
       nextRefreshAtMs = now + RETRY_INTERVAL_MS
       return cached
     }
+  }
+}
+
+/**
+ * Same download as the library's own, plus timeouts: without them a stalled connection would hold
+ * the lock in [RevocationListClient.current] and block every inspection.
+ */
+private fun downloadRevocationList(): Set<String> {
+  val url = URI.create(REVOCATION_LIST_URL).toURL()
+
+  return getRevocationStatusFromWeb(url) {
+    val connection = it.openConnection() as HttpURLConnection
+    connection.connectTimeout = DOWNLOAD_TIMEOUT_MS
+    connection.readTimeout = DOWNLOAD_TIMEOUT_MS
+    connection
   }
 }
