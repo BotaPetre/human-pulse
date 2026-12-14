@@ -14,15 +14,15 @@ Testing:
 10. Put normal-use steps under Happy flow. Put edge cases and checks that need extra access (logs, dashboards) under Notes.
 -->
 
-## 1. Why was this PR opened
+## 📝 1. Why was this PR opened
 
-## 2. Happy flow
+## ✅ 2. Happy flow
 
 -
 -
 -
 
-## 3. Extra setup
+## ⚙️ 3. Extra setup
 
 List any extra config, accounts, permissions, minimum setup or test data that testing needs, if any.
 
