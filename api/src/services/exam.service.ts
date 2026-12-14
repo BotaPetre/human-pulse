@@ -17,7 +17,7 @@ const TILT_DIRECTIONS: TiltDirection[] = ['left', 'right', 'forward', 'back'];
 const TASK_MAX_RUN_MS = 30_000;
 
 export interface IExamRequest {
-  requestGUID: string;
+  customerRequestGUID: string;
   platform: ExamPlatform;
   lib: string;
 }
@@ -54,7 +54,7 @@ export class ExamService {
     const now = Date.now();
     const exam: IExam = {
       examGUID: randomUUID(),
-      requestGUID: request.requestGUID,
+      customerRequestGUID: request.customerRequestGUID,
       platform: request.platform,
       lib: request.lib,
       deviceTask: randomBytes(DEVICE_TASK_BYTES),

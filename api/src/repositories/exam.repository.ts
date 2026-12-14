@@ -12,7 +12,7 @@ export interface IHumanTask {
 
 export interface IExam {
   examGUID: string;
-  requestGUID: string;
+  customerRequestGUID: string;
   platform: ExamPlatform;
   lib: string;
   deviceTask: Buffer;

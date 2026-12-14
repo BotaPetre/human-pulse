@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { ExamRepository, type IExam } from '../src/repositories/exam.repository.ts';
-import { createTestApp, postExam, VALID_REQUEST_GUID } from './helpers.ts';
+import { createTestApp, postExam, VALID_CUSTOMER_REQUEST_GUID } from './helpers.ts';
 
 const START_MS = 1_800_000_000_000;
-const validBody = { requestGUID: VALID_REQUEST_GUID, platform: 'android', lib: 'android/1.0.0' };
+const validBody = {
+  customerRequestGUID: VALID_CUSTOMER_REQUEST_GUID,
+  platform: 'android',
+  lib: 'android/1.0.0',
+};
 
 beforeEach(() => {
   mock.timers.enable({ apis: ['Date'], now: START_MS });
@@ -65,29 +69,38 @@ describe('POST /v1/exam', () => {
     await app.close();
   });
 
-  it('accepts an upper-case request GUID', async () => {
+  it('accepts an upper-case customer request GUID', async () => {
     const app = createTestApp();
-    const requestGUID = VALID_REQUEST_GUID.toUpperCase();
-    const response = await postExam(app, { ...validBody, requestGUID, platform: 'ios' });
+    const customerRequestGUID = VALID_CUSTOMER_REQUEST_GUID.toUpperCase();
+    const response = await postExam(app, { ...validBody, customerRequestGUID, platform: 'ios' });
 
     assert.equal(response.statusCode, 200);
     await app.close();
   });
 
   const badBodies: [string, unknown][] = [
-    ['a request GUID without dashes', { ...validBody, requestGUID: 'a'.repeat(32) }],
     [
-      'a request GUID with a urn prefix',
-      { ...validBody, requestGUID: `urn:uuid:${VALID_REQUEST_GUID}` },
+      'a customer request GUID without dashes',
+      { ...validBody, customerRequestGUID: 'a'.repeat(32) },
     ],
-    ['a request GUID with braces', { ...validBody, requestGUID: `{${VALID_REQUEST_GUID}}` }],
     [
-      'a request GUID with a non-hex digit',
-      { ...validBody, requestGUID: `${VALID_REQUEST_GUID.slice(0, 35)}g` },
+      'a customer request GUID with a urn prefix',
+      { ...validBody, customerRequestGUID: `urn:uuid:${VALID_CUSTOMER_REQUEST_GUID}` },
     ],
-    ['a request GUID that is a number', { ...validBody, requestGUID: 1234567890123456 }],
-    ['a missing request GUID', { platform: 'android', lib: 'android/1.0.0' }],
-    ['a missing lib', { requestGUID: VALID_REQUEST_GUID, platform: 'android' }],
+    [
+      'a customer request GUID with braces',
+      { ...validBody, customerRequestGUID: `{${VALID_CUSTOMER_REQUEST_GUID}}` },
+    ],
+    [
+      'a customer request GUID with a non-hex digit',
+      { ...validBody, customerRequestGUID: `${VALID_CUSTOMER_REQUEST_GUID.slice(0, 35)}g` },
+    ],
+    [
+      'a customer request GUID that is a number',
+      { ...validBody, customerRequestGUID: 1234567890123456 },
+    ],
+    ['a missing customer request GUID', { platform: 'android', lib: 'android/1.0.0' }],
+    ['a missing lib', { customerRequestGUID: VALID_CUSTOMER_REQUEST_GUID, platform: 'android' }],
     ['an unknown platform', { ...validBody, platform: 'windows' }],
     ['an empty lib', { ...validBody, lib: '' }],
     ['a lib that is too long', { ...validBody, lib: 'x'.repeat(65) }],
@@ -165,7 +178,7 @@ describe('ExamRepository', () => {
   function examExpiringAt(examGUID: string, expiresAt: number): IExam {
     return {
       examGUID,
-      requestGUID: VALID_REQUEST_GUID,
+      customerRequestGUID: VALID_CUSTOMER_REQUEST_GUID,
       platform: 'android',
       lib: 'android/1.0.0',
       deviceTask: Buffer.alloc(32),

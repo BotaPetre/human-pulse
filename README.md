@@ -31,7 +31,7 @@ Run it with HTTPS in Docker (Caddy in front of the API):
 cd deploy
 HP_DOMAIN=localhost docker compose up --build
 curl -k https://localhost/v1/exam -H 'content-type: application/json' \
-  -d '{"requestGUID":"3f2b8c1e-9a4d-4e7b-8f21-6c0d5a9e1b34","platform":"android","lib":"curl/1"}'
+  -d '{"customerRequestGUID":"3f2b8c1e-9a4d-4e7b-8f21-6c0d5a9e1b34","platform":"android","lib":"curl/1"}'
 ```
 
 `/ping` is only for Docker's health check; Caddy answers it with 404 from outside.
@@ -47,7 +47,7 @@ Tests: `npm test`.
 
 ### `POST /v1/exam`
 
-The app's first call. It sends the request GUID that the customer backend made for this action
+The app's first call. It sends the customer request GUID that the customer backend made for this action
 (a random GUID, for example from `crypto.randomUUID()`), and gets back a device task and a human
 task. The exam is kept in memory for 180 s.
 
@@ -56,7 +56,7 @@ task. The exam is kept in memory for 180 s.
 - `humanTask`: random physical instructions for the user (tilt, place face down, buzz pattern).
 
 ```
-POST /v1/exam   { "requestGUID": "3f2b8c1e-...", "platform": "android" | "ios" | "web", "lib": "android/1.0.0" }
+POST /v1/exam   { "customerRequestGUID": "3f2b8c1e-...", "platform": "android" | "ios" | "web", "lib": "android/1.0.0" }
 200 { "examGUID", "deviceTask": base64url 32 bytes, "expiresAt": ms, "maxAttempts": 3,
       "humanTask": { "tiltDirection", "tiltMinDeg", "tiltHoldMs",
                      "placementOrientation": "faceDown", "buzzPatternMs": [...], "maxRunMs": 30000 } }

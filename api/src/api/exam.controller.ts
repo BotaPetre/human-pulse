@@ -8,19 +8,19 @@ import {
 import type { IpRateLimit } from '../utils/ip-rate-limit.ts';
 
 interface IExamBody {
-  requestGUID: string;
+  customerRequestGUID: string;
   platform: ExamPlatform;
   lib: string;
 }
 
 const examBodySchema = {
   type: 'object',
-  required: ['requestGUID', 'platform', 'lib'],
+  required: ['customerRequestGUID', 'platform', 'lib'],
   additionalProperties: false,
   properties: {
     // Made by the customer backend for one action, e.g. with crypto.randomUUID()
     // Fastify's built-in uuid format also allows a 'urn:uuid:' prefix; 36 is the plain GUID length
-    requestGUID: { type: 'string', format: 'uuid', maxLength: 36 },
+    customerRequestGUID: { type: 'string', format: 'uuid', maxLength: 36 },
     platform: { type: 'string', enum: ['android', 'ios', 'web'] },
     // Self-reported library version, for stats and update messages
     lib: { type: 'string', minLength: 1, maxLength: 64 },
@@ -28,7 +28,7 @@ const examBodySchema = {
 } as const;
 
 /**
- * The app's first call: it brings the customer's request GUID and gets back the device task for
+ * The app's first call: it brings the customer request GUID and gets back the device task for
  * its secure chip and the human task the user must do.
  */
 export function registerExamController(
@@ -52,10 +52,10 @@ export function registerExamController(
     '/v1/exam',
     { schema: { body: examBodySchema }, onRequest: limitPerIp },
     async (request, reply) => {
-      const { requestGUID, platform, lib } = request.body;
+      const { customerRequestGUID, platform, lib } = request.body;
 
       try {
-        const exam = examService.createExam({ requestGUID, platform, lib });
+        const exam = examService.createExam({ customerRequestGUID, platform, lib });
         request.log.info({ examGUID: exam.examGUID, platform, lib }, 'exam created');
 
         return {
