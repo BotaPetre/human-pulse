@@ -46,6 +46,9 @@ services:
 # Two private networks: Caddy and the api share "front", the api and android-device-proof share "back"
 networks:
   front:
+    # Without IPv6 here, Docker relays IPv6 visitors to Caddy from its own address, so every IPv6
+    # phone would look like one client and share one rate limit
+    enable_ipv6: true
   back:
 
 volumes:
