@@ -22,6 +22,28 @@ export function readPositiveInteger(
 }
 
 /**
+ * Like readPositiveInteger, for settings where 0 is meaningful (e.g. "trust no proxy").
+ */
+export function readNonNegativeInteger(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+): number {
+  const rawValue = env[name];
+  if (rawValue === undefined || rawValue === '') {
+    return fallback;
+  }
+
+  const parsedValue = Number(rawValue);
+  const isNonNegativeInteger = Number.isInteger(parsedValue) && parsedValue >= 0;
+  if (!isNonNegativeInteger) {
+    throw new Error(`${name} must be 0 or a positive integer, got "${rawValue}"`);
+  }
+
+  return parsedValue;
+}
+
+/**
  * A mistyped URL would otherwise only show up on the first real request; checking it at startup
  * fails right away, with the setting's name in the error.
  */

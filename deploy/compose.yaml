@@ -26,6 +26,8 @@ services:
       - '8787'
     environment:
       HP_ANDROID_DEVICE_PROOF_URL: http://android-device-proof:8788
+      # Caddy is one proxy hop in front, so the api reads the phone's IP from X-Forwarded-For
+      HP_TRUST_PROXY_HOPS: 1
     networks:
       - front
       - back
