@@ -31,3 +31,19 @@ Open exams live only in the api's memory. When we deploy a new version, the rest
 Calm updates avoid this. Start the new api first and send all new exams to it. Keep the old api running for 3 minutes (the exam lifetime) so its open exams can finish, then stop it. Caddy can route this: new exams go to the new api, and answers go to the api that created the exam (for example by a version prefix in `examId`). The result-token signing key must be the same on both, so tokens from either api verify.
 
 Open points: Compose has no built-in rolling update, so this needs a small deploy script or a second api service. Once exams live in a shared store such as Redis, any api can finish any exam and this step is no longer needed.
+
+## 6. "Why did I fail?" explanation
+
+When a run fails or scores under the pass mark, the app shows a "Why?" button. It lists the main reasons in plain words, for example "the tilt was too small" or "the phone was not placed face down", so a real user knows what to do better on the next attempt.
+
+Keep the user-facing reasons coarse. A precise answer ("tilt peak 21.4° < 22°") teaches a bot exactly what to fix. Detailed reasons go only to the server log and, later, to the customer's dashboard. The phone gets a short list of reason codes, and the library turns them into text.
+
+## 7. Pass mark per device type and per customer
+
+One default pass mark for everyone, plus optional pass marks per device type (for example, a lower mark for phones with weaker sensors or no StrongBox). Customers who use the library can set their own pass mark and other options on top of the default.
+
+Open points: where customer settings live (hosted: per site key; self-hosted: config file), and how the pass mark interacts with the customer backend's own check of the token (the token always carries the raw value, so the backend can still apply a stricter rule).
+
+## 8. Rename "score" to "pulse"
+
+Call the result value the "human pulse" instead of the "human score": the token says `"pulse": 80`, and the app shows "Human pulse 80". It fits the product name. Do the rename before the first token format ships (step 7), so no customer depends on the old name.
