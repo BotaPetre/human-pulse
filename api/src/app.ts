@@ -6,6 +6,9 @@ import { ExamRepository } from './repositories/exam.repository.ts';
 import { ExamService } from './services/exam.service.ts';
 import { IpRateLimit } from './utils/ip-rate-limit.ts';
 
+// Builds the api: Fastify, the exam repository, service and rate limit, the routes and the
+// cleanup timer. It opens no port: main.ts starts listening, and tests use the app in memory.
+
 export interface IAppConfig {
   server: IServerConfig;
   exam: IExamConfig;

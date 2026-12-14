@@ -1,8 +1,7 @@
 export type ExamPlatform = 'android' | 'ios' | 'web';
 export type TiltDirection = 'left' | 'right' | 'forward' | 'back';
 
-export interface IExamTask {
-  version: 2;
+export interface IHumanTask {
   tiltDirection: TiltDirection;
   tiltMinDeg: number;
   tiltHoldMs: number;
@@ -12,12 +11,12 @@ export interface IExamTask {
 }
 
 export interface IExam {
-  examId: string;
-  requestId: string;
+  examGUID: string;
+  requestGUID: string;
   platform: ExamPlatform;
-  lib: string | undefined;
-  challenge: Buffer;
-  task: IExamTask;
+  lib: string;
+  deviceTask: Buffer;
+  humanTask: IHumanTask;
   createdAt: number;
   expiresAt: number;
   attemptsUsed: number;
@@ -30,20 +29,20 @@ export interface IExam {
 export class ExamRepository {
   private readonly exams = new Map<string, IExam>();
 
-  /** Stores a new exam so the verify step can later find its challenge and task. */
+  /** Stores a new exam so the verify step can later find its device task and human task. */
   save(exam: IExam): void {
-    this.exams.set(exam.examId, exam);
+    this.exams.set(exam.examGUID, exam);
   }
 
   /** An expired exam must never be used, even if the cleanup timer hasn't removed it yet. */
-  find(examId: string): IExam | undefined {
-    const exam = this.exams.get(examId);
+  find(examGUID: string): IExam | undefined {
+    const exam = this.exams.get(examGUID);
     if (exam === undefined) {
       return undefined;
     }
 
     if (exam.expiresAt <= Date.now()) {
-      this.exams.delete(examId);
+      this.exams.delete(examGUID);
       return undefined;
     }
 
@@ -58,9 +57,9 @@ export class ExamRepository {
   /** Without this, exams that are never verified would stay in memory forever. */
   deleteExpired(): void {
     const now = Date.now();
-    for (const [examId, exam] of this.exams) {
+    for (const [examGUID, exam] of this.exams) {
       if (exam.expiresAt <= now) {
-        this.exams.delete(examId);
+        this.exams.delete(examGUID);
       }
     }
   }

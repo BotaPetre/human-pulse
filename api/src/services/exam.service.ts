@@ -1,25 +1,25 @@
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { IExamConfig } from '../config.ts';
 import type {
   ExamPlatform,
   ExamRepository,
   IExam,
-  IExamTask,
+  IHumanTask,
   TiltDirection,
 } from '../repositories/exam.repository.ts';
 
 export const EXAM_TTL_MS = 180_000;
 export const EXAM_MAX_ATTEMPTS = 3;
 
-const EXAM_ID_BYTES = 16;
-const CHALLENGE_BYTES = 32;
+// The device task is what Android, iOS and WebAuthn call the attestation challenge
+const DEVICE_TASK_BYTES = 32;
 const TILT_DIRECTIONS: TiltDirection[] = ['left', 'right', 'forward', 'back'];
 const TASK_MAX_RUN_MS = 30_000;
 
 export interface IExamRequest {
-  requestId: string;
+  requestGUID: string;
   platform: ExamPlatform;
-  lib: string | undefined;
+  lib: string;
 }
 
 /** Thrown when too many exams are open, so the controller can answer 503 instead of 500. */
@@ -30,8 +30,8 @@ export class TooManyOpenExamsError extends Error {
 }
 
 /**
- * Starts an exam: a fresh challenge for the phone's chip key and a random task, so a recording of
- * an earlier run can't be replayed.
+ * Starts an exam: a fresh device task for the phone's secure chip and a random human task, so a
+ * recording of an earlier run can't be replayed.
  */
 export class ExamService {
   private readonly repository: ExamRepository;
@@ -53,12 +53,12 @@ export class ExamService {
 
     const now = Date.now();
     const exam: IExam = {
-      examId: randomBytes(EXAM_ID_BYTES).toString('base64url'),
-      requestId: request.requestId,
+      examGUID: randomUUID(),
+      requestGUID: request.requestGUID,
       platform: request.platform,
       lib: request.lib,
-      challenge: randomBytes(CHALLENGE_BYTES),
-      task: createTask(),
+      deviceTask: randomBytes(DEVICE_TASK_BYTES),
+      humanTask: createHumanTask(),
       createdAt: now,
       expiresAt: now + EXAM_TTL_MS,
       attemptsUsed: 0,
@@ -73,11 +73,10 @@ export class ExamService {
  * Random task values (same ranges as the PoC) mean a bot can't prepare one fixed motion or
  * vibration recording in advance.
  */
-function createTask(): IExamTask {
+function createHumanTask(): IHumanTask {
   const tiltDirection = TILT_DIRECTIONS[randomInt(TILT_DIRECTIONS.length)] ?? 'left';
 
   return {
-    version: 2,
     tiltDirection,
     tiltMinDeg: randomBetween(22, 30),
     tiltHoldMs: randomBetween(220, 350),

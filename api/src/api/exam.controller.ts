@@ -8,27 +8,30 @@ import {
 import type { IpRateLimit } from '../utils/ip-rate-limit.ts';
 
 interface IExamBody {
-  requestId: string;
+  requestGUID: string;
   platform: ExamPlatform;
-  lib?: string;
+  lib: string;
 }
 
 const examBodySchema = {
   type: 'object',
-  required: ['requestId', 'platform'],
+  required: ['requestGUID', 'platform', 'lib'],
   additionalProperties: false,
   properties: {
-    // Made by the customer backend: random, at least 128 bits
-    requestId: { type: 'string', pattern: '^[A-Za-z0-9_-]{16,128}$' },
+    // Made by the customer backend for one action, e.g. with crypto.randomUUID()
+    requestGUID: {
+      type: 'string',
+      pattern: '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$',
+    },
     platform: { type: 'string', enum: ['android', 'ios', 'web'] },
-    // Self-reported library version, for stats only
+    // Self-reported library version, for stats and update messages
     lib: { type: 'string', minLength: 1, maxLength: 64 },
   },
 } as const;
 
 /**
- * The app's first call: it brings the customer's request ID and gets back the challenge for its
- * chip key and the task the user must do.
+ * The app's first call: it brings the customer's request GUID and gets back the device task for
+ * its secure chip and the human task the user must do.
  */
 export function registerExamController(
   app: FastifyInstance,
@@ -51,18 +54,18 @@ export function registerExamController(
     '/v1/exam',
     { schema: { body: examBodySchema }, onRequest: limitPerIp },
     async (request, reply) => {
-      const { requestId, platform, lib } = request.body;
+      const { requestGUID, platform, lib } = request.body;
 
       try {
-        const exam = examService.createExam({ requestId, platform, lib });
-        request.log.info({ examId: exam.examId, platform, lib }, 'exam created');
+        const exam = examService.createExam({ requestGUID, platform, lib });
+        request.log.info({ examGUID: exam.examGUID, platform, lib }, 'exam created');
 
         return {
-          examId: exam.examId,
-          challenge: exam.challenge.toString('base64url'),
+          examGUID: exam.examGUID,
+          deviceTask: exam.deviceTask.toString('base64url'),
           expiresAt: exam.expiresAt,
           maxAttempts: EXAM_MAX_ATTEMPTS,
-          task: exam.task,
+          humanTask: exam.humanTask,
         };
       } catch (error) {
         if (error instanceof TooManyOpenExamsError) {

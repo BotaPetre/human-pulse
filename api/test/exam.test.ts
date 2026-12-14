@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { ExamRepository, type IExam } from '../src/repositories/exam.repository.ts';
-import { createTestApp, postExam, VALID_REQUEST_ID } from './helpers.ts';
+import { createTestApp, postExam, VALID_REQUEST_GUID } from './helpers.ts';
 
 const START_MS = 1_800_000_000_000;
-const validBody = { requestId: VALID_REQUEST_ID, platform: 'android', lib: 'android/1.0.0' };
+const validBody = { requestGUID: VALID_REQUEST_GUID, platform: 'android', lib: 'android/1.0.0' };
 
 beforeEach(() => {
   mock.timers.enable({ apis: ['Date'], now: START_MS });
@@ -15,36 +15,39 @@ afterEach(() => {
 });
 
 describe('POST /v1/exam', () => {
-  it('returns a challenge, expiry, attempts and a task', async () => {
+  it('returns a device task, expiry, attempts and a human task', async () => {
     const app = createTestApp();
     const response = await postExam(app, validBody);
 
     assert.equal(response.statusCode, 200);
     const exam = response.json();
-    assert.match(exam.examId, /^[A-Za-z0-9_-]{22}$/);
-    assert.equal(Buffer.from(exam.challenge, 'base64url').length, 32);
+    assert.match(
+      exam.examGUID,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    assert.equal(Buffer.from(exam.deviceTask, 'base64url').length, 32);
     assert.equal(exam.expiresAt, START_MS + 180_000);
     assert.equal(exam.maxAttempts, 3);
-    assert.equal(exam.task.version, 2);
-    assert.equal(exam.task.placementOrientation, 'faceDown');
-    assert.equal(exam.task.maxRunMs, 30_000);
+    assert.equal('version' in exam.humanTask, false);
+    assert.equal(exam.humanTask.placementOrientation, 'faceDown');
+    assert.equal(exam.humanTask.maxRunMs, 30_000);
     await app.close();
   });
 
-  it('gives each exam its own id and challenge', async () => {
+  it('gives each exam its own GUID and device task', async () => {
     const app = createTestApp();
     const first = (await postExam(app, validBody)).json();
     const second = (await postExam(app, validBody)).json();
 
-    assert.notEqual(first.examId, second.examId);
-    assert.notEqual(first.challenge, second.challenge);
+    assert.notEqual(first.examGUID, second.examGUID);
+    assert.notEqual(first.deviceTask, second.deviceTask);
     await app.close();
   });
 
   it('keeps every task value within its range', async () => {
     const app = createTestApp();
     for (let run = 0; run < 200; run++) {
-      const { task } = (await postExam(app, validBody)).json();
+      const { humanTask: task } = (await postExam(app, validBody)).json();
 
       assert.ok(['left', 'right', 'forward', 'back'].includes(task.tiltDirection));
       assert.ok(task.tiltMinDeg >= 22 && task.tiltMinDeg <= 30);
@@ -62,20 +65,25 @@ describe('POST /v1/exam', () => {
     await app.close();
   });
 
-  it('accepts a body without lib', async () => {
+  it('accepts an upper-case request GUID', async () => {
     const app = createTestApp();
-    const response = await postExam(app, { requestId: VALID_REQUEST_ID, platform: 'ios' });
+    const requestGUID = VALID_REQUEST_GUID.toUpperCase();
+    const response = await postExam(app, { ...validBody, requestGUID, platform: 'ios' });
 
     assert.equal(response.statusCode, 200);
     await app.close();
   });
 
   const badBodies: [string, unknown][] = [
-    ['a request id that is too short', { ...validBody, requestId: 'a'.repeat(15) }],
-    ['a request id that is too long', { ...validBody, requestId: 'a'.repeat(129) }],
-    ['a request id with a bad character', { ...validBody, requestId: `${VALID_REQUEST_ID}!` }],
-    ['a request id that is a number', { ...validBody, requestId: 1234567890123456 }],
-    ['a missing request id', { platform: 'android' }],
+    ['a request GUID without dashes', { ...validBody, requestGUID: 'a'.repeat(32) }],
+    ['a request GUID with braces', { ...validBody, requestGUID: `{${VALID_REQUEST_GUID}}` }],
+    [
+      'a request GUID with a non-hex digit',
+      { ...validBody, requestGUID: `${VALID_REQUEST_GUID.slice(0, 35)}g` },
+    ],
+    ['a request GUID that is a number', { ...validBody, requestGUID: 1234567890123456 }],
+    ['a missing request GUID', { platform: 'android', lib: 'android/1.0.0' }],
+    ['a missing lib', { requestGUID: VALID_REQUEST_GUID, platform: 'android' }],
     ['an unknown platform', { ...validBody, platform: 'windows' }],
     ['an empty lib', { ...validBody, lib: '' }],
     ['a lib that is too long', { ...validBody, lib: 'x'.repeat(65) }],
@@ -150,15 +158,14 @@ describe('POST /v1/exam', () => {
 
 describe('ExamRepository', () => {
   /** Only the fields expiry depends on matter here. */
-  function examExpiringAt(examId: string, expiresAt: number): IExam {
+  function examExpiringAt(examGUID: string, expiresAt: number): IExam {
     return {
-      examId,
-      requestId: VALID_REQUEST_ID,
+      examGUID,
+      requestGUID: VALID_REQUEST_GUID,
       platform: 'android',
-      lib: undefined,
-      challenge: Buffer.alloc(32),
-      task: {
-        version: 2,
+      lib: 'android/1.0.0',
+      deviceTask: Buffer.alloc(32),
+      humanTask: {
         tiltDirection: 'left',
         tiltMinDeg: 22,
         tiltHoldMs: 220,
