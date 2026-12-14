@@ -1,34 +1,30 @@
-import Fastify from 'fastify';
-import { loadServerConfig } from './config.ts';
-import { registerPingController } from './api/ping.controller.ts';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from './app.ts';
+import { loadExamConfig, loadServerConfig } from './config.ts';
 
 // SIGINT: Ctrl+C in a terminal. SIGTERM: the "please stop" sent by `docker stop`.
 const SHUTDOWN_SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
 
 /**
- * One place that reads the config, wires every controller and starts listening, so the layers
- * themselves never read env vars or know about the server.
+ * The only place that reads env vars and opens a port, so the layers themselves never read env
+ * vars or know about the server.
  */
 async function start(): Promise<void> {
-  const config = loadServerConfig(process.env);
+  const server = loadServerConfig(process.env);
+  const exam = loadExamConfig(process.env);
 
-  const app = Fastify({
-    logger: true,
-    bodyLimit: config.bodyLimitBytes,
-  });
-
-  registerPingController(app);
+  const app = buildApp({ server, exam }, { logger: true });
 
   closeOnShutdownSignal(app);
 
-  await app.listen({ host: config.host, port: config.port });
+  await app.listen({ host: server.host, port: server.port });
 }
 
 /**
  * Without this, stopping the server (Ctrl+C or `docker stop`) cuts off requests still in
  * progress; closing first lets them finish.
  */
-function closeOnShutdownSignal(app: ReturnType<typeof Fastify>): void {
+function closeOnShutdownSignal(app: FastifyInstance): void {
   for (const signal of SHUTDOWN_SIGNALS) {
     process.once(signal, () => {
       app.log.info({ signal }, 'shutting down');

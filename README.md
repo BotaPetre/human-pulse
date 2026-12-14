@@ -15,7 +15,7 @@ belong to different people.
 ## API server
 
 [`api/`](api/) is the HumanPulse server (Node 26 + TypeScript + Fastify). Work in
-progress: so far it only answers `GET /ping`.
+progress: so far it answers `GET /ping` and `POST /v1/exam`.
 
 Run it locally (port 8787):
 
@@ -30,13 +30,52 @@ Run it with HTTPS in Docker (Caddy in front of the API):
 ```bash
 cd deploy
 HP_DOMAIN=localhost docker compose up --build
-curl -k https://localhost/ping
+curl -k https://localhost/v1/exam -H 'content-type: application/json' \
+  -d '{"customerRequestGUID":"3f2b8c1e-9a4d-4e7b-8f21-6c0d5a9e1b34","platform":"android","lib":"curl/1"}'
 ```
 
+`/ping` is only for Docker's health check; Caddy answers it with 404 from outside.
+
 Settings (env): `HP_PORT` (default 8787), `HP_HOST` (default `0.0.0.0`),
-`HP_BODY_LIMIT_BYTES` (default 2 MiB), `HP_ANDROID_DEVICE_PROOF_URL` (default
+`HP_BODY_LIMIT_BYTES` (default 2 MiB), `HP_TRUST_PROXY_HOPS` (default 0; Compose sets 1
+for Caddy), `HP_MAX_OPEN_EXAMS` (default 10000), `HP_EXAM_RATE_LIMIT_PER_MINUTE` (default 30
+per IP), `HP_ANDROID_DEVICE_PROOF_URL` (default
 `http://127.0.0.1:8788`), `HP_ANDROID_DEVICE_PROOF_TIMEOUT_MS` (default 2000), and
 `HP_DOMAIN` for Caddy.
+
+Tests: `npm test`.
+
+### `POST /v1/exam`
+
+The app's first call. It sends the customer request GUID that the customer backend made for this action
+(a random GUID, for example from `crypto.randomUUID()`), and gets back a device task and a human
+task. The exam is kept in memory for 180 s.
+
+- `deviceTask`: random bytes that the phone's secure chip signs into its proof, so the proof is
+  from this exam and not replayed. Android, iOS and WebAuthn call this the attestation challenge.
+- `humanTask`: random physical instructions for the user (tilt, place face down, buzz pattern).
+
+```
+POST /v1/exam   { "customerRequestGUID": "3f2b8c1e-...", "platform": "android" | "ios" | "web", "lib": "android/1.0.0" }
+200 { "examGUID", "deviceTask": base64url 32 bytes, "expiresAt": ms, "maxAttempts": 3,
+      "humanTask": { "tiltDirection", "tiltMinDeg", "tiltHoldMs",
+                     "placementOrientation": "faceDown", "buzzPatternMs": [...], "maxRunMs": 30000 } }
+400 bad body   429 too many from this IP (Retry-After)   503 too many open exams
+```
+
+### Planned: phone answer data (step 6)
+
+How the api will read what the phone sends after the exam (`POST /v1/verify`):
+
+- The answer has no version number. Each check reads its own fields and runs only if they are
+  there.
+- A field never changes meaning. A new meaning gets a new field name.
+- Scoring starts at 0, and each passing check adds points. Missing data earns nothing.
+- When we add a signal, old apps score lower and must update.
+- The api logs which checks ran on each attempt.
+- Sensor data: one list per sensor, with the sensor's own digits (32-bit values, not widened to
+  64-bit), sent gzipped. The api caps the unpacked size.
+- Every public path starts with `/v1/`. `/ping` stays internal.
 
 ## Device proof
 
