@@ -76,6 +76,10 @@ describe('POST /v1/exam', () => {
 
   const badBodies: [string, unknown][] = [
     ['a request GUID without dashes', { ...validBody, requestGUID: 'a'.repeat(32) }],
+    [
+      'a request GUID with a urn prefix',
+      { ...validBody, requestGUID: `urn:uuid:${VALID_REQUEST_GUID}` },
+    ],
     ['a request GUID with braces', { ...validBody, requestGUID: `{${VALID_REQUEST_GUID}}` }],
     [
       'a request GUID with a non-hex digit',

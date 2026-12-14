@@ -19,10 +19,8 @@ const examBodySchema = {
   additionalProperties: false,
   properties: {
     // Made by the customer backend for one action, e.g. with crypto.randomUUID()
-    requestGUID: {
-      type: 'string',
-      pattern: '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$',
-    },
+    // Fastify's built-in uuid format also allows a 'urn:uuid:' prefix; 36 is the plain GUID length
+    requestGUID: { type: 'string', format: 'uuid', maxLength: 36 },
     platform: { type: 'string', enum: ['android', 'ios', 'web'] },
     // Self-reported library version, for stats and update messages
     lib: { type: 'string', minLength: 1, maxLength: 64 },
