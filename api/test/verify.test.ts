@@ -135,7 +135,7 @@ function postVerify(
 ) {
   return app.inject({
     method: 'POST',
-    url: '/v1/verify',
+    url: '/v1/verify-exam',
     payload: body as object,
     remoteAddress,
     headers,
@@ -145,14 +145,14 @@ function postVerify(
 function postVerifyGzip(app: FastifyInstance, body: unknown, remoteAddress = '203.0.113.1') {
   return app.inject({
     method: 'POST',
-    url: '/v1/verify',
+    url: '/v1/verify-exam',
     payload: gzipSync(JSON.stringify(body)),
     remoteAddress,
     headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
   });
 }
 
-describe('POST /v1/verify', () => {
+describe('POST /v1/verify-exam', () => {
   it('passes a correctly signed plain answer', async () => {
     const app = createVerifyApp(genuineInspector());
     const exam = await createExam(app);
@@ -484,7 +484,7 @@ describe('POST /v1/verify', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/v1/verify',
+      url: '/v1/verify-exam',
       payload: compressedBomb,
       remoteAddress: '203.0.113.1',
       headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
@@ -500,7 +500,7 @@ describe('POST /v1/verify', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/v1/verify',
+      url: '/v1/verify-exam',
       payload: Buffer.from('this is not gzip'),
       remoteAddress: '203.0.113.1',
       headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
