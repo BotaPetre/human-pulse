@@ -53,7 +53,7 @@ export function postExam(
 ) {
   return app.inject({
     method: 'POST',
-    url: '/v1/exam',
+    url: '/v1/start-exam',
     payload: body as object,
     remoteAddress,
     headers,

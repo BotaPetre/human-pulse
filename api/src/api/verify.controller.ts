@@ -11,6 +11,7 @@ import {
   type VerifyService,
 } from '../services/verify.service.ts';
 import { GunzipError, gunzipPayload } from '../utils/gunzip.ts';
+import { createIpRateLimitHook } from './ip-rate-limit.hook.ts';
 import type { IpRateLimit } from '../utils/ip-rate-limit.ts';
 
 export interface IVerifyControllerLimits {
@@ -45,10 +46,7 @@ function createVerifyBodySchema(answerMaxBytes: number) {
   } as const;
 }
 
-/**
- * The phone's second and final call for step 6: it proves the device, signs the answer bytes, and
- * receives only pass/fail reasons because pulse and tokens are later steps.
- */
+/** Checks the phone's device proof, signed answer bytes, and physical-task answer. */
 export function registerVerifyController(
   app: FastifyInstance,
   verifyService: VerifyService,
@@ -57,18 +55,6 @@ export function registerVerifyController(
 ): void {
   app.register((scope, _options, done) => {
     scope.setErrorHandler(handleVerifyError);
-
-    /** Runs before the body is read, so repeated verify floods stay cheap. */
-    async function limitPerIp(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-      const result = rateLimit.take(request.ip);
-      if (!result.allowed) {
-        request.log.warn({ ip: request.ip }, 'verify rate limit hit');
-        await reply
-          .code(429)
-          .header('Retry-After', String(result.retryAfterSeconds))
-          .send({ error: 'too-many-requests' });
-      }
-    }
 
     /** Replaces only a gzip request stream with its bounded plaintext stream before JSON parsing. */
     const decodeBody: preParsingHookHandler = (request, _reply, payload, done) => {
@@ -86,11 +72,11 @@ export function registerVerifyController(
     };
 
     scope.post<{ Body: IVerifyRequest }>(
-      '/v1/verify',
+      '/v1/verify-exam',
       {
         schema: { body: createVerifyBodySchema(limits.answerMaxBytes) },
         attachValidation: true,
-        onRequest: limitPerIp,
+        onRequest: createIpRateLimitHook(rateLimit, 'verify'),
         preParsing: decodeBody,
       },
       async (request, reply) => {
