@@ -59,3 +59,22 @@ export function readUrl(env: NodeJS.ProcessEnv, name: string, fallback: string):
 
   return rawValue;
 }
+
+/**
+ * The app signing pin is a security boundary, not a defaultable preference. Require one canonical
+ * lowercase SHA-256 value at startup while allowing the colon form people often copy from key tools.
+ */
+export function readRequiredSha256Hex(env: NodeJS.ProcessEnv, name: string): string {
+  const rawValue = env[name];
+  if (rawValue === undefined || rawValue === '') {
+    throw new Error(`${name} is required`);
+  }
+
+  const normalizedValue = rawValue.toLowerCase().replaceAll(':', '');
+  const isSha256Hex = /^[0-9a-f]{64}$/.test(normalizedValue);
+  if (!isSha256Hex) {
+    throw new Error(`${name} must be 64 hex characters, colons allowed`);
+  }
+
+  return normalizedValue;
+}

@@ -1,9 +1,12 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import type { IExamConfig, IServerConfig } from './config.ts';
+import type { IDeviceProofConfig, IExamConfig, IServerConfig, IVerifyConfig } from './config.ts';
 import { registerExamController } from './api/exam.controller.ts';
+import { registerVerifyController } from './api/verify.controller.ts';
 import { registerPingController } from './api/ping.controller.ts';
 import { ExamRepository } from './repositories/exam.repository.ts';
 import { ExamService } from './services/exam.service.ts';
+import { AndroidProofChecker, type IProofChecker } from './services/proof/android.proof.ts';
+import { VerifyService } from './services/verify.service.ts';
 import { IpRateLimit } from './utils/ip-rate-limit.ts';
 
 // Builds the api: Fastify, the exam repository, service and rate limit, the routes and the
@@ -12,10 +15,13 @@ import { IpRateLimit } from './utils/ip-rate-limit.ts';
 export interface IAppConfig {
   server: IServerConfig;
   exam: IExamConfig;
+  deviceProof: IDeviceProofConfig;
+  verify: IVerifyConfig;
 }
 
 export interface IAppOptions {
   logger: boolean;
+  proofChecker?: IProofChecker;
 }
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -38,14 +44,26 @@ export function buildApp(config: IAppConfig, options: IAppOptions): FastifyInsta
 
   const examRepository = new ExamRepository();
   const examService = new ExamService(examRepository, config.exam);
+  const defaultProofChecker = new AndroidProofChecker(
+    config.deviceProof,
+    config.verify.androidAppSigningCertSha256,
+  );
+  const proofChecker = options.proofChecker ?? defaultProofChecker;
+  const verifyService = new VerifyService(examRepository, proofChecker);
   const examRateLimit = new IpRateLimit(config.exam.rateLimitPerMinute, RATE_LIMIT_WINDOW_MS);
+  const verifyRateLimit = new IpRateLimit(config.verify.rateLimitPerMinute, RATE_LIMIT_WINDOW_MS);
 
   registerPingController(app);
   registerExamController(app, examService, examRateLimit);
+  registerVerifyController(app, verifyService, verifyRateLimit, {
+    compressedBodyLimitBytes: config.server.bodyLimitBytes,
+    answerMaxBytes: config.verify.answerMaxBytes,
+  });
 
   const cleanupTimer = setInterval(() => {
     examRepository.deleteExpired();
     examRateLimit.deleteOldWindows();
+    verifyRateLimit.deleteOldWindows();
   }, CLEANUP_INTERVAL_MS);
   // Cleanup alone must never keep the process running
   cleanupTimer.unref();

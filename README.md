@@ -2,7 +2,7 @@
 
 HumanPulse is an open-source library that estimates the likelihood that a
 human is present, using device sensors and actions performed on the device
-(for example tilt, touch and vibration response). It returns a score and a
+(for example tilt, touch and vibration response). It returns a pulse and a
 short-lived result that a website or app verifies on its own backend.
 
 HumanPulse provides evidence, not proof. It raises the cost of automated
@@ -15,7 +15,7 @@ belong to different people.
 ## API server
 
 [`api/`](api/) is the HumanPulse server (Node 26 + TypeScript + Fastify). Work in
-progress: so far it answers `GET /ping` and `POST /v1/exam`.
+progress: it answers `GET /ping`, `POST /v1/exam` and `POST /v1/verify`.
 
 Run it locally (port 8787):
 
@@ -29,7 +29,7 @@ Run it with HTTPS in Docker (Caddy in front of the API):
 
 ```bash
 cd deploy
-HP_DOMAIN=localhost docker compose up --build
+HP_DOMAIN=localhost HP_ANDROID_APP_SIGNING_CERT_SHA256=<64 hex> docker compose up --build
 curl -k https://localhost/v1/exam -H 'content-type: application/json' \
   -d '{"customerRequestGUID":"3f2b8c1e-9a4d-4e7b-8f21-6c0d5a9e1b34","platform":"android","lib":"curl/1"}'
 ```
@@ -39,7 +39,9 @@ curl -k https://localhost/v1/exam -H 'content-type: application/json' \
 Settings (env): `HP_PORT` (default 8787), `HP_HOST` (default `0.0.0.0`),
 `HP_BODY_LIMIT_BYTES` (default 2 MiB), `HP_TRUST_PROXY_HOPS` (default 0; Compose sets 1
 for Caddy), `HP_MAX_OPEN_EXAMS` (default 10000), `HP_EXAM_RATE_LIMIT_PER_MINUTE` (default 30
-per IP), `HP_ANDROID_DEVICE_PROOF_URL` (default
+per IP), `HP_VERIFY_RATE_LIMIT_PER_MINUTE` (default 30 per IP), `HP_ANSWER_MAX_BYTES`
+(default 2 MiB unpacked), `HP_ANDROID_APP_SIGNING_CERT_SHA256` (required, 64 hex
+characters, colons allowed), `HP_ANDROID_DEVICE_PROOF_URL` (default
 `http://127.0.0.1:8788`), `HP_ANDROID_DEVICE_PROOF_TIMEOUT_MS` (default 2000), and
 `HP_DOMAIN` for Caddy.
 
@@ -63,19 +65,35 @@ POST /v1/exam   { "customerRequestGUID": "3f2b8c1e-...", "platform": "android" |
 400 bad body   429 too many from this IP (Retry-After)   503 too many open exams
 ```
 
-### Planned: phone answer data (step 6)
+### `POST /v1/verify`
 
-How the api will read what the phone sends after the exam (`POST /v1/verify`):
+The app's second call. It sends the exam GUID, the Android chip proof and the answer text. The
+answer stays a JSON string because the chip signs those exact bytes. The request body can be plain
+JSON or gzip (`Content-Encoding: gzip`); the unpacked answer is capped by `HP_ANSWER_MAX_BYTES`.
 
-- The answer has no version number. Each check reads its own fields and runs only if they are
-  there.
-- A field never changes meaning. A new meaning gets a new field name.
-- Scoring starts at 0, and each passing check adds points. Missing data earns nothing.
-- When we add a signal, old apps score lower and must update.
-- The api logs which checks ran on each attempt.
-- Sensor data: one list per sensor, with the sensor's own digits (32-bit values, not widened to
-  64-bit), sent gzipped. The api caps the unpacked size.
-- Every public path starts with `/v1/`. `/ping` stays internal.
+```
+POST /v1/verify
+{
+  "examGUID": "3f2b8c1e-...",
+  "proof": {
+    "certificateChain": [base64 DER leaf first, 2-10 items],
+    "signature": base64 DER ECDSA signature over the UTF-8 answer bytes
+  },
+  "answer": "{\"examGUID\":...,\"humanTask\":...,\"sensors\":...,\"events\":...}"
+}
+
+200 { "verdict": "pass" | "fail", "attempt": 1, "attemptsLeft": 2, "reasons": [] }
+400 bad body or answer   404 unknown or expired exam   409 no attempt available
+413 answer too large     429 too many from this IP      503 device proof unavailable
+```
+
+The answer contains `examGUID`, the unchanged `humanTask`, optional sensor lists under `sensors`,
+and timestamped entries under `events`. Sensor data uses one list per sensor, with the sensor's own
+digits (32-bit values, not widened to 64-bit). There is no version field: each later check reads
+its own fields, and a field never changes meaning. Unknown fields are rejected.
+
+Step 6 returns only `pass` or `fail` with the first failing reason. It has no pulse field and no
+result token yet.
 
 ## Device proof
 

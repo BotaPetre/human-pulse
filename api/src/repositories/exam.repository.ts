@@ -1,6 +1,8 @@
 export type ExamPlatform = 'android' | 'ios' | 'web';
 export type TiltDirection = 'left' | 'right' | 'forward' | 'back';
 
+export const EXAM_MAX_ATTEMPTS = 3;
+
 export interface IHumanTask {
   tiltDirection: TiltDirection;
   tiltMinDeg: number;
@@ -20,7 +22,14 @@ export interface IExam {
   createdAt: number;
   expiresAt: number;
   attemptsUsed: number;
+  attemptInProgress: boolean;
+  passed: boolean;
 }
+
+export type AttemptRefusalReason = 'no-attempts-left' | 'attempt-in-progress' | 'exam-passed';
+
+export type AttemptStart =
+  { started: true; attempt: number } | { started: false; reason: AttemptRefusalReason };
 
 /**
  * Keeps open exams in memory until /v1/verify needs them. One process is enough for now; a shared
@@ -47,6 +56,38 @@ export class ExamRepository {
     }
 
     return exam;
+  }
+
+  /**
+   * Counts an attempt before any network or crypto work starts, so a failure or crash cannot
+   * make the attempt free again.
+   */
+  startAttempt(exam: IExam): AttemptStart {
+    if (exam.attemptsUsed >= EXAM_MAX_ATTEMPTS) {
+      return { started: false, reason: 'no-attempts-left' };
+    }
+    if (exam.attemptInProgress) {
+      return { started: false, reason: 'attempt-in-progress' };
+    }
+    if (exam.passed) {
+      return { started: false, reason: 'exam-passed' };
+    }
+
+    exam.attemptsUsed++;
+    exam.attemptInProgress = true;
+
+    return { started: true, attempt: exam.attemptsUsed };
+  }
+
+  /**
+   * Releases the in-flight lock even when verification failed, while a pass closes the exam so
+   * no one can keep guessing after a success.
+   */
+  finishAttempt(exam: IExam, passed: boolean): void {
+    exam.attemptInProgress = false;
+    if (passed) {
+      exam.passed = true;
+    }
   }
 
   /** The cap on open exams needs this count; it may still include exams that just expired. */

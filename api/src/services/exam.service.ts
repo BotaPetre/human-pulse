@@ -9,7 +9,6 @@ import type {
 } from '../repositories/exam.repository.ts';
 
 export const EXAM_TTL_MS = 180_000;
-export const EXAM_MAX_ATTEMPTS = 3;
 
 // The device task is what Android, iOS and WebAuthn call the attestation challenge
 const DEVICE_TASK_BYTES = 32;
@@ -62,6 +61,8 @@ export class ExamService {
       createdAt: now,
       expiresAt: now + EXAM_TTL_MS,
       attemptsUsed: 0,
+      attemptInProgress: false,
+      passed: false,
     };
     this.repository.save(exam);
 

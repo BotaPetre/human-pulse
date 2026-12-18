@@ -1,10 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { ExamPlatform } from '../repositories/exam.repository.ts';
-import {
-  EXAM_MAX_ATTEMPTS,
-  TooManyOpenExamsError,
-  type ExamService,
-} from '../services/exam.service.ts';
+import { EXAM_MAX_ATTEMPTS, type ExamPlatform } from '../repositories/exam.repository.ts';
+import { TooManyOpenExamsError, type ExamService } from '../services/exam.service.ts';
 import type { IpRateLimit } from '../utils/ip-rate-limit.ts';
 
 interface IExamBody {

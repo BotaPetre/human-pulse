@@ -193,6 +193,8 @@ describe('ExamRepository', () => {
       createdAt: START_MS,
       expiresAt,
       attemptsUsed: 0,
+      attemptInProgress: false,
+      passed: false,
     };
   }
 
