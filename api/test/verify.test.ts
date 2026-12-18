@@ -93,21 +93,21 @@ function answerText(exam: { examGUID: string; humanTask: unknown }): string {
     humanTask: exam.humanTask,
     sensors: {
       accelerometer: {
-        t: [0, 20, 40],
+        timestampsMs: [0, 20, 40],
         x: [0.1, 0.2, 0.3],
         y: [1.1, 1.2, 1.3],
         z: [9.7, 9.8, 9.9],
       },
       gyroscope: {
-        t: [0, 20, 40],
+        timestampsMs: [0, 20, 40],
         x: [0.01, 0.02, 0.03],
         y: [0.01, 0.02, 0.03],
         z: [0.01, 0.02, 0.03],
       },
     },
     events: [
-      { name: 'run-started', t: 0 },
-      { name: 'placed-face-down', t: 250 },
+      { name: 'run-started', timestampMs: 0 },
+      { name: 'placed-face-down', timestampMs: 250 },
     ],
   });
 }
@@ -326,7 +326,7 @@ describe('POST /v1/verify-exam', () => {
     const app = createVerifyApp(genuineInspector());
     const exam = await createExam(app);
     const parsed = JSON.parse(answerText(exam));
-    parsed.sensors.proximity = { t: [0], x: [0], y: [0], z: [0] };
+    parsed.sensors.proximity = { timestampsMs: [0], x: [0], y: [0], z: [0] };
     const answer = JSON.stringify(parsed);
 
     const response = await postVerify(app, verifyBody(exam, answer));
