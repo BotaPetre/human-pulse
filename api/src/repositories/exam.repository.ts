@@ -32,13 +32,13 @@ export type AttemptStart =
   { started: true; attempt: number } | { started: false; reason: AttemptRefusalReason };
 
 /**
- * Keeps open exams in memory until /v1/verify needs them. One process is enough for now; a shared
+ * Keeps open exams in memory until /v1/verify-exam needs them. One process is enough for now; a shared
  * store (e.g. Redis) can replace this class later without touching the service.
  */
 export class ExamRepository {
   private readonly exams = new Map<string, IExam>();
 
-  /** Stores a new exam so the verify step can later find its device task and human task. */
+  /** Stores a new exam so verification can later find its device task and human task. */
   save(exam: IExam): void {
     this.exams.set(exam.examGUID, exam);
   }

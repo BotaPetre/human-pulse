@@ -15,7 +15,7 @@ belong to different people.
 ## API server
 
 [`api/`](api/) is the HumanPulse server (Node 26 + TypeScript + Fastify). Work in
-progress: it answers `GET /ping`, `POST /v1/exam` and `POST /v1/verify`.
+progress: it answers `GET /ping`, `POST /v1/start-exam` and `POST /v1/verify-exam`.
 
 Run it locally (port 8787):
 
@@ -30,7 +30,7 @@ Run it with HTTPS in Docker (Caddy in front of the API):
 ```bash
 cd deploy
 HP_DOMAIN=localhost HP_ANDROID_APP_SIGNING_CERT_SHA256=<64 hex> docker compose up --build
-curl -k https://localhost/v1/exam -H 'content-type: application/json' \
+curl -k https://localhost/v1/start-exam -H 'content-type: application/json' \
   -d '{"customerRequestGUID":"3f2b8c1e-9a4d-4e7b-8f21-6c0d5a9e1b34","platform":"android","lib":"curl/1"}'
 ```
 
@@ -47,7 +47,7 @@ characters, colons allowed), `HP_ANDROID_DEVICE_PROOF_URL` (default
 
 Tests: `npm test`.
 
-### `POST /v1/exam`
+### `POST /v1/start-exam`
 
 The app's first call. It sends the customer request GUID that the customer backend made for this action
 (a random GUID, for example from `crypto.randomUUID()`), and gets back a device task and a human
@@ -58,21 +58,21 @@ task. The exam is kept in memory for 180 s.
 - `humanTask`: random physical instructions for the user (tilt, place face down, buzz pattern).
 
 ```
-POST /v1/exam   { "customerRequestGUID": "3f2b8c1e-...", "platform": "android" | "ios" | "web", "lib": "android/1.0.0" }
+POST /v1/start-exam   { "customerRequestGUID": "3f2b8c1e-...", "platform": "android" | "ios" | "web", "lib": "android/1.0.0" }
 200 { "examGUID", "deviceTask": base64url 32 bytes, "expiresAt": ms, "maxAttempts": 3,
       "humanTask": { "tiltDirection", "tiltMinDeg", "tiltHoldMs",
                      "placementOrientation": "faceDown", "buzzPatternMs": [...], "maxRunMs": 30000 } }
 400 bad body   429 too many from this IP (Retry-After)   503 too many open exams
 ```
 
-### `POST /v1/verify`
+### `POST /v1/verify-exam`
 
 The app's second call. It sends the exam GUID, the Android chip proof and the answer text. The
 answer stays a JSON string because the chip signs those exact bytes. The request body can be plain
 JSON or gzip (`Content-Encoding: gzip`); the unpacked answer is capped by `HP_ANSWER_MAX_BYTES`.
 
 ```
-POST /v1/verify
+POST /v1/verify-exam
 {
   "examGUID": "3f2b8c1e-...",
   "proof": {
@@ -92,8 +92,8 @@ and timestamped entries under `events`. Sensor data uses one list per sensor, wi
 digits (32-bit values, not widened to 64-bit). There is no version field: each later check reads
 its own fields, and a field never changes meaning. Unknown fields are rejected.
 
-Step 6 returns only `pass` or `fail` with the first failing reason. It has no pulse field and no
-result token yet.
+`POST /v1/verify-exam` returns only `pass` or `fail` with the first failing reason. It has no
+pulse field and no result token yet.
 
 Rules for the later pulse calculation and answer checks:
 

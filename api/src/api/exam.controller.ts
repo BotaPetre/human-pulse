@@ -1,5 +1,6 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { EXAM_MAX_ATTEMPTS, type ExamPlatform } from '../repositories/exam.repository.ts';
+import { createIpRateLimitHook } from './ip-rate-limit.hook.ts';
 import { TooManyOpenExamsError, type ExamService } from '../services/exam.service.ts';
 import type { IpRateLimit } from '../utils/ip-rate-limit.ts';
 
@@ -32,21 +33,12 @@ export function registerExamController(
   examService: ExamService,
   rateLimit: IpRateLimit,
 ): void {
-  /** Runs before the body is even read, so a flood from one IP costs almost nothing. */
-  async function limitPerIp(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-    const result = rateLimit.take(request.ip);
-    if (!result.allowed) {
-      request.log.warn({ ip: request.ip }, 'exam rate limit hit');
-      await reply
-        .code(429)
-        .header('Retry-After', String(result.retryAfterSeconds))
-        .send({ error: 'too-many-requests' });
-    }
-  }
-
   app.post<{ Body: IExamBody }>(
-    '/v1/exam',
-    { schema: { body: examBodySchema }, onRequest: limitPerIp },
+    '/v1/start-exam',
+    {
+      schema: { body: examBodySchema },
+      onRequest: createIpRateLimitHook(rateLimit, 'exam'),
+    },
     async (request, reply) => {
       const { customerRequestGUID, platform, lib } = request.body;
 
