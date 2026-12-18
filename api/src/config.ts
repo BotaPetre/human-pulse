@@ -91,8 +91,9 @@ export function loadDeviceProofConfig(env: NodeJS.ProcessEnv): IDeviceProofConfi
 }
 
 /**
- * Verification is the costly endpoint: it can unpack gzip data, verify signatures and call the
- * device-proof service. Its limits and the Android signing pin therefore load explicitly at startup.
+ * Verification requests can consume significant CPU and network resources, so their rate and size
+ * limits are established before traffic starts. The Android signing pin is required because
+ * running proof verification without it would be insecure.
  */
 export function loadVerifyConfig(env: NodeJS.ProcessEnv): IVerifyConfig {
   const rateLimitPerMinute = readPositiveInteger(

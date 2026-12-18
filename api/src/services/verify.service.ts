@@ -1,4 +1,15 @@
 import { isDeepStrictEqual } from 'node:util';
+import {
+  API_ERROR,
+  EXAM_PLATFORM,
+  PLACEMENT_ORIENTATION,
+  PROOF_STATUS,
+  TILT_DIRECTION_VALUES,
+  VERDICT,
+  VERIFY_FAILURE_REASON,
+  type Verdict,
+} from '../domain.ts';
+import { HTTP_STATUS } from '../http-status.ts';
 import { Ajv } from 'ajv';
 import formatsPlugin from 'ajv-formats';
 import {
@@ -19,7 +30,7 @@ export interface IVerifyRequest {
 }
 
 export interface IVerifyResponse {
-  verdict: 'pass' | 'fail';
+  verdict: Verdict;
   attempt: number;
   attemptsLeft: number;
   reasons: string[];
@@ -32,7 +43,7 @@ export interface IVerifyCompletion {
 }
 
 interface ISensorSeries {
-  t: number[];
+  timestampsMs: number[];
   x: number[];
   y: number[];
   z: number[];
@@ -47,7 +58,7 @@ interface IVerifyAnswer {
     gravity?: ISensorSeries;
     rotationVector?: ISensorSeries;
   };
-  events: { name: string; t: number }[];
+  events: { name: string; timestampMs: number }[];
 }
 
 /**
@@ -81,10 +92,10 @@ const sensorListSchema = {
 
 const sensorSeriesSchema = {
   type: 'object',
-  required: ['t', 'x', 'y', 'z'],
+  required: ['timestampsMs', 'x', 'y', 'z'],
   additionalProperties: false,
   properties: {
-    t: sensorListSchema,
+    timestampsMs: sensorListSchema,
     x: sensorListSchema,
     y: sensorListSchema,
     z: sensorListSchema,
@@ -103,10 +114,10 @@ const humanTaskSchema = {
   ],
   additionalProperties: false,
   properties: {
-    tiltDirection: { type: 'string', enum: ['left', 'right', 'forward', 'back'] },
+    tiltDirection: { type: 'string', enum: TILT_DIRECTION_VALUES },
     tiltMinDeg: { type: 'number' },
     tiltHoldMs: { type: 'number' },
-    placementOrientation: { type: 'string', enum: ['faceDown'] },
+    placementOrientation: { type: 'string', enum: [PLACEMENT_ORIENTATION.FACE_DOWN] },
     buzzPatternMs: {
       type: 'array',
       items: { type: 'number' },
@@ -139,11 +150,11 @@ const answerSchema = {
       maxItems: EVENT_LIST_MAX_ITEMS,
       items: {
         type: 'object',
-        required: ['name', 't'],
+        required: ['name', 'timestampMs'],
         additionalProperties: false,
         properties: {
           name: { type: 'string', maxLength: EVENT_NAME_MAX_LENGTH },
-          t: { type: 'number' },
+          timestampMs: { type: 'number' },
         },
       },
     },
@@ -165,36 +176,42 @@ export class VerifyService {
     this.proofChecker = proofChecker;
   }
 
-  /** Starts and finishes the attempt around every outcome, so attempts are never lost or duplicated. */
+  /**
+   * Starts and finishes the attempt around every outcome. Reservation deliberately stays outside
+   * the try because finishAttempt must only release an attempt that was successfully acquired.
+   */
   async verify(request: IVerifyRequest): Promise<IVerifyCompletion> {
     const exam = this.repository.find(request.examGUID);
     if (exam === undefined) {
-      throw new VerifyHttpError(404, 'exam-not-found');
+      throw new VerifyHttpError(HTTP_STATUS.NOT_FOUND, API_ERROR.EXAM_NOT_FOUND);
     }
 
     const attemptStart = this.repository.startAttempt(exam);
     if (!attemptStart.started) {
-      throw new VerifyHttpError(409, attemptStart.reason);
+      throw new VerifyHttpError(HTTP_STATUS.CONFLICT, attemptStart.reason);
     }
 
     let passed = false;
     try {
-      const completion = await this.verifyStartedAttempt(exam, request, attemptStart.attempt);
-      passed = completion.response.verdict === 'pass';
+      const completion = await this.verifyExamAnswer(exam, request, attemptStart.attempt);
+      passed = completion.response.verdict === VERDICT.PASS;
       return completion;
     } finally {
       this.repository.finishAttempt(exam, passed);
     }
   }
 
-  /** Performs the ordered security checks after the repository has committed one attempt. */
-  private async verifyStartedAttempt(
+  /**
+   * Checks one reserved exam answer: platform support, device proof, chip signature, and equality
+   * with the stored exam. Attempt reservation and release remain the caller's responsibility.
+   */
+  private async verifyExamAnswer(
     exam: IExam,
     request: IVerifyRequest,
     attempt: number,
   ): Promise<IVerifyCompletion> {
-    if (exam.platform !== 'android') {
-      throw new VerifyHttpError(400, 'platform-not-supported');
+    if (exam.platform !== EXAM_PLATFORM.ANDROID) {
+      throw new VerifyHttpError(HTTP_STATUS.BAD_REQUEST, API_ERROR.PLATFORM_NOT_SUPPORTED);
     }
 
     const answerBytes = Buffer.from(request.answer, 'utf8');
@@ -205,38 +222,50 @@ export class VerifyService {
       deviceTask: exam.deviceTask,
     });
 
-    if (proofResult.status === 'unavailable') {
-      throw new VerifyHttpError(503, 'device-proof-unavailable', proofResult.detail);
+    if (proofResult.status === PROOF_STATUS.UNAVAILABLE) {
+      throw new VerifyHttpError(
+        HTTP_STATUS.SERVICE_UNAVAILABLE,
+        API_ERROR.DEVICE_PROOF_UNAVAILABLE,
+        proofResult.detail,
+      );
     }
-    if (proofResult.status === 'fail') {
-      return this.completion(exam, attempt, 'fail', [proofResult.reason], proofResult);
+    if (proofResult.status === PROOF_STATUS.FAIL) {
+      return this.completion(exam, attempt, VERDICT.FAIL, [proofResult.reason], proofResult);
     }
 
     const answer = parseAnswer(request.answer);
     const answerMatchesExam =
       answer.examGUID === exam.examGUID && isDeepStrictEqual(answer.humanTask, exam.humanTask);
     if (!answerMatchesExam) {
-      return this.completion(exam, attempt, 'fail', ['answer-mismatch'], proofResult);
+      return this.completion(
+        exam,
+        attempt,
+        VERDICT.FAIL,
+        [VERIFY_FAILURE_REASON.ANSWER_MISMATCH],
+        proofResult,
+      );
     }
 
-    return this.completion(exam, attempt, 'pass', [], proofResult);
+    return this.completion(exam, attempt, VERDICT.PASS, [], proofResult);
   }
 
-  /** Keeps public response fields separate from internal proof details that may only be logged. */
+  /** Builds separate public response and internal log fields so proof details are never inside the object returned to the phone. */
   private completion(
     exam: IExam,
     attempt: number,
-    verdict: 'pass' | 'fail',
+    verdict: Verdict,
     reasons: string[],
     proofResult: { logFacts: IProofLogFacts; detail?: string | undefined },
   ): IVerifyCompletion {
     return {
+      // user-facing data
       response: {
         verdict,
         attempt,
         attemptsLeft: EXAM_MAX_ATTEMPTS - exam.attemptsUsed,
         reasons,
       },
+      // internal use only
       logFacts: proofResult.logFacts,
       proofDetail: proofResult.detail,
     };
@@ -249,11 +278,11 @@ function parseAnswer(answer: string): IVerifyAnswer {
   try {
     parsed = JSON.parse(answer);
   } catch {
-    throw new VerifyHttpError(400, 'bad-answer');
+    throw new VerifyHttpError(HTTP_STATUS.BAD_REQUEST, API_ERROR.BAD_ANSWER);
   }
 
   if (!validateAnswer(parsed)) {
-    throw new VerifyHttpError(400, 'bad-answer');
+    throw new VerifyHttpError(HTTP_STATUS.BAD_REQUEST, API_ERROR.BAD_ANSWER);
   }
 
   return parsed as IVerifyAnswer;

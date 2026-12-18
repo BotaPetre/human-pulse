@@ -1,18 +1,18 @@
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { IExamConfig } from '../config.ts';
+import { ERROR_MESSAGE } from '../error-messages.ts';
+import { PLACEMENT_ORIENTATION, TILT_DIRECTION, TILT_DIRECTION_VALUES } from '../domain.ts';
 import type {
   ExamPlatform,
   ExamRepository,
   IExam,
   IHumanTask,
-  TiltDirection,
 } from '../repositories/exam.repository.ts';
 
 export const EXAM_TTL_MS = 180_000;
 
 // The device task is what Android, iOS and WebAuthn call the attestation challenge
 const DEVICE_TASK_BYTES = 32;
-const TILT_DIRECTIONS: TiltDirection[] = ['left', 'right', 'forward', 'back'];
 const TASK_MAX_RUN_MS = 30_000;
 
 export interface IExamRequest {
@@ -24,7 +24,7 @@ export interface IExamRequest {
 /** Thrown when too many exams are open, so the controller can answer 503 instead of 500. */
 export class TooManyOpenExamsError extends Error {
   constructor() {
-    super('too many open exams');
+    super(ERROR_MESSAGE.TOO_MANY_OPEN_EXAMS);
   }
 }
 
@@ -75,13 +75,14 @@ export class ExamService {
  * vibration recording in advance.
  */
 function createHumanTask(): IHumanTask {
-  const tiltDirection = TILT_DIRECTIONS[randomInt(TILT_DIRECTIONS.length)] ?? 'left';
+  const tiltDirection =
+    TILT_DIRECTION_VALUES[randomInt(TILT_DIRECTION_VALUES.length)] ?? TILT_DIRECTION.LEFT;
 
   return {
     tiltDirection,
     tiltMinDeg: randomBetween(22, 30),
     tiltHoldMs: randomBetween(220, 350),
-    placementOrientation: 'faceDown',
+    placementOrientation: PLACEMENT_ORIENTATION.FACE_DOWN,
     buzzPatternMs: createBuzzPattern(),
     maxRunMs: TASK_MAX_RUN_MS,
   };

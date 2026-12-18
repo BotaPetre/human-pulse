@@ -61,8 +61,9 @@ export function readUrl(env: NodeJS.ProcessEnv, name: string, fallback: string):
 }
 
 /**
- * The app signing pin is a security boundary, not a defaultable preference. Require one canonical
- * lowercase SHA-256 value at startup while allowing the colon form people often copy from key tools.
+ * This fingerprint decides which Android app may pass proof verification. Because a missing or
+ * invented default would weaken that check, startup requires the operator to configure it.
+ * Accept keytool's colon/uppercase form, but store it as one lowercase 64-character hex string.
  */
 export function readRequiredSha256Hex(env: NodeJS.ProcessEnv, name: string): string {
   const rawValue = env[name];

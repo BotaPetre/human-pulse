@@ -88,9 +88,11 @@ POST /v1/verify-exam
 ```
 
 The answer contains `examGUID`, the unchanged `humanTask`, optional sensor lists under `sensors`,
-and timestamped entries under `events`. Sensor data uses one list per sensor, with the sensor's own
-digits (32-bit values, not widened to 64-bit). There is no version field: each later check reads
-its own fields, and a field never changes meaning. Unknown fields are rejected.
+and timestamped entries under `events`. Each sensor series uses parallel `timestampsMs`, `x`, `y`
+and `z` lists. `timestampsMs` and each event's `timestampMs` use the same monotonic clock, in
+milliseconds since answer recording started. Sensor values keep the sensor's own digits (32-bit
+values, not widened to 64-bit). There is no version field: each later check reads its own fields,
+and a field never changes meaning. Unknown fields are rejected.
 
 `POST /v1/verify-exam` returns only `pass` or `fail` with the first failing reason. It has no
 pulse field and no result token yet.

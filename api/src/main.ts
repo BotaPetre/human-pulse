@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { LOG_MESSAGE } from './log-messages.ts';
 import { buildApp } from './app.ts';
 import {
   loadDeviceProofConfig,
@@ -34,7 +35,7 @@ async function start(): Promise<void> {
 function closeOnShutdownSignal(app: FastifyInstance): void {
   for (const signal of SHUTDOWN_SIGNALS) {
     process.once(signal, () => {
-      app.log.info({ signal }, 'shutting down');
+      app.log.info({ signal }, LOG_MESSAGE.SHUTTING_DOWN);
       void app.close();
     });
   }
