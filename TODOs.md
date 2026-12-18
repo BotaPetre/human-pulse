@@ -31,3 +31,7 @@ Open exams live only in the api's memory. When we deploy a new version, the rest
 Calm updates avoid this. Start the new api first and send all new exams to it. Keep the old api running for 3 minutes (the exam lifetime) so its open exams can finish, then stop it. Caddy can route this: new exams go to the new api, and answers go to the api that created the exam (for example by a version prefix in `examId`). The result-token signing key must be the same on both, so tokens from either api verify.
 
 Open points: Compose has no built-in rolling update, so this needs a small deploy script or a second api service. Once exams live in a shared store such as Redis, any api can finish any exam and this step is no longer needed.
+
+## 6. Operational logs with automatic retention
+
+The api writes operational logs to container stdout. Compose now bounds Docker's log files, but those logs are still hard to search and disappear when the container is replaced. Move application logs to a deliberate destination, for example rotating local files, SQLite or the host logging system. The destination must automatically delete old entries by age, maximum total size or both. The same privacy rule applies everywhere: no certificates, signatures, device tasks or sensor data.
