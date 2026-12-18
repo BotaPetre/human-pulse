@@ -1,5 +1,11 @@
 import { Transform, type Readable, type TransformCallback } from 'node:stream';
 import { gunzip } from 'node:zlib';
+import { API_ERROR } from '../domain.ts';
+import { HTTP_STATUS } from '../http-status.ts';
+
+const COMPRESSED_ANSWER_TOO_LARGE_MESSAGE = 'compressed answer is too large';
+const UNPACKED_ANSWER_TOO_LARGE_MESSAGE = 'unpacked answer is too large';
+const BROKEN_GZIP_BODY_MESSAGE = 'broken gzip body';
 
 /** Tells the route why gzip unpacking failed without exposing zlib internals to the client. */
 export class GunzipError extends Error {
@@ -14,8 +20,9 @@ export class GunzipError extends Error {
 }
 
 /**
- * Gzip can turn a small upload into very large JSON, so decompression happens behind both the
- * normal compressed body cap and this explicit unpacked cap.
+ * A gzip bomb is a small compressed upload that expands into huge JSON. We cap the compressed
+ * input while collecting it, then make zlib enforce the separate unpacked output limit. Either
+ * cap fails closed with 413, keeping memory bounded instead of trusting the client or gzip header.
  */
 export function gunzipPayload(
   payload: Readable,
@@ -32,8 +39,9 @@ export function gunzipPayload(
 }
 
 /**
- * Buffers only the already body-limited compressed bytes, then lets zlib enforce maxOutputLength
- * instead of trusting the client or gzip header.
+ * Transform inserted between the compressed request stream and Fastify's JSON parser. Node calls
+ * _transform for every compressed chunk and _flush once after the final chunk. Plaintext is
+ * produced only after both the compressed input cap and zlib's unpacked output cap have passed.
  */
 class BoundedGunzip extends Transform {
   private readonly chunks: Buffer<ArrayBufferLike>[] = [];
@@ -49,7 +57,7 @@ class BoundedGunzip extends Transform {
     this.maxOutputLength = maxOutputLength;
   }
 
-  /** Compressed input is capped here because replacing the request stream hides it from Fastify. */
+  /** Node calls this for each compressed chunk; count and buffer it without producing plaintext yet. */
   override _transform(
     chunk: Buffer | string,
     _encoding: BufferEncoding,
@@ -64,7 +72,13 @@ class BoundedGunzip extends Transform {
     this.inputLength += buffer.length;
     this.receivedEncodedLength = this.inputLength;
     if (this.inputLength > this.maxInputLength) {
-      callback(new GunzipError(413, 'answer-too-large', 'compressed answer is too large'));
+      callback(
+        new GunzipError(
+          HTTP_STATUS.PAYLOAD_TOO_LARGE,
+          API_ERROR.ANSWER_TOO_LARGE,
+          COMPRESSED_ANSWER_TOO_LARGE_MESSAGE,
+        ),
+      );
       return;
     }
 
@@ -72,7 +86,7 @@ class BoundedGunzip extends Transform {
     callback();
   }
 
-  /** zlib sees the whole compressed body once and reports either broken gzip or an unpacked cap hit. */
+  /** Node calls this once at EOF, so the complete compressed input can be unpacked in one bounded zlib call. */
   override _flush(callback: TransformCallback): void {
     gunzip(
       Buffer.concat(this.chunks),
@@ -94,8 +108,12 @@ class BoundedGunzip extends Transform {
 function gunzipPublicError(error: Error): GunzipError {
   const errorCode = (error as NodeJS.ErrnoException).code;
   if (errorCode === 'ERR_BUFFER_TOO_LARGE') {
-    return new GunzipError(413, 'answer-too-large', 'unpacked answer is too large');
+    return new GunzipError(
+      HTTP_STATUS.PAYLOAD_TOO_LARGE,
+      API_ERROR.ANSWER_TOO_LARGE,
+      UNPACKED_ANSWER_TOO_LARGE_MESSAGE,
+    );
   }
 
-  return new GunzipError(400, 'bad-body', 'broken gzip body');
+  return new GunzipError(HTTP_STATUS.BAD_REQUEST, API_ERROR.BAD_BODY, BROKEN_GZIP_BODY_MESSAGE);
 }

@@ -1,5 +1,12 @@
-export type ExamPlatform = 'android' | 'ios' | 'web';
-export type TiltDirection = 'left' | 'right' | 'forward' | 'back';
+import {
+  ATTEMPT_REFUSAL_REASON,
+  type AttemptRefusalReason,
+  type ExamPlatform,
+  type PlacementOrientation,
+  type TiltDirection,
+} from '../domain.ts';
+
+export type { AttemptRefusalReason, ExamPlatform, TiltDirection } from '../domain.ts';
 
 export const EXAM_MAX_ATTEMPTS = 3;
 
@@ -7,7 +14,7 @@ export interface IHumanTask {
   tiltDirection: TiltDirection;
   tiltMinDeg: number;
   tiltHoldMs: number;
-  placementOrientation: 'faceDown';
+  placementOrientation: PlacementOrientation;
   buzzPatternMs: number[];
   maxRunMs: number;
 }
@@ -25,8 +32,6 @@ export interface IExam {
   attemptInProgress: boolean;
   passed: boolean;
 }
-
-export type AttemptRefusalReason = 'no-attempts-left' | 'attempt-in-progress' | 'exam-passed';
 
 export type AttemptStart =
   { started: true; attempt: number } | { started: false; reason: AttemptRefusalReason };
@@ -59,18 +64,19 @@ export class ExamRepository {
   }
 
   /**
-   * Counts an attempt before any network or crypto work starts, so a failure or crash cannot
-   * make the attempt free again.
+   * Reserves one of the exam's attempts before proof or answer work starts. Failed verification
+   * still consumes it, the in-flight flag prevents parallel attempts, and a passed exam cannot
+   * be tried again. Persistent storage must save this reservation atomically.
    */
   startAttempt(exam: IExam): AttemptStart {
     if (exam.attemptsUsed >= EXAM_MAX_ATTEMPTS) {
-      return { started: false, reason: 'no-attempts-left' };
+      return { started: false, reason: ATTEMPT_REFUSAL_REASON.NO_ATTEMPTS_LEFT };
     }
     if (exam.attemptInProgress) {
-      return { started: false, reason: 'attempt-in-progress' };
+      return { started: false, reason: ATTEMPT_REFUSAL_REASON.ATTEMPT_IN_PROGRESS };
     }
     if (exam.passed) {
-      return { started: false, reason: 'exam-passed' };
+      return { started: false, reason: ATTEMPT_REFUSAL_REASON.EXAM_PASSED };
     }
 
     exam.attemptsUsed++;

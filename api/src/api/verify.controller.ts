@@ -1,3 +1,7 @@
+import { API_ERROR } from '../domain.ts';
+import { ERROR_MESSAGE } from '../error-messages.ts';
+import { HTTP_STATUS } from '../http-status.ts';
+import { LOG_MESSAGE } from '../log-messages.ts';
 import type {
   FastifyError,
   FastifyInstance,
@@ -64,7 +68,13 @@ export function registerVerifyController(
         return;
       }
       if (contentEncoding !== 'gzip') {
-        done(new GunzipError(400, 'bad-body', 'unsupported content encoding'));
+        done(
+          new GunzipError(
+            HTTP_STATUS.BAD_REQUEST,
+            API_ERROR.BAD_BODY,
+            ERROR_MESSAGE.UNSUPPORTED_CONTENT_ENCODING,
+          ),
+        );
         return;
       }
 
@@ -76,13 +86,13 @@ export function registerVerifyController(
       {
         schema: { body: createVerifyBodySchema(limits.answerMaxBytes) },
         attachValidation: true,
-        onRequest: createIpRateLimitHook(rateLimit, 'verify'),
+        onRequest: createIpRateLimitHook(rateLimit, LOG_MESSAGE.VERIFY_RATE_LIMIT_HIT),
         preParsing: decodeBody,
       },
       async (request, reply) => {
         if (request.validationError !== undefined) {
-          request.log.warn('verify body validation failed');
-          return reply.code(400).send({ error: 'bad-body' });
+          request.log.warn(LOG_MESSAGE.VERIFY_BODY_VALIDATION_FAILED);
+          return reply.code(HTTP_STATUS.BAD_REQUEST).send({ error: API_ERROR.BAD_BODY });
         }
 
         const completion = await verifyService.verify(request.body);
@@ -96,7 +106,7 @@ export function registerVerifyController(
             securityLevel: completion.logFacts.securityLevel,
             proofDetail: completion.proofDetail,
           },
-          'verify finished',
+          LOG_MESSAGE.VERIFY_FINISHED,
         );
 
         return completion.response;
@@ -127,33 +137,35 @@ function handleVerifyError(
   reply: FastifyReply,
 ): FastifyReply {
   if (error instanceof GunzipError) {
-    request.log.warn({ code: error.publicCode }, 'verify gzip body rejected');
+    request.log.warn({ code: error.publicCode }, LOG_MESSAGE.VERIFY_GZIP_BODY_REJECTED);
     return reply.code(error.statusCode).send({ error: error.publicCode });
   }
 
   if (error instanceof VerifyHttpError) {
     request.log.warn(
       { code: error.code, detail: error.detail, statusCode: error.statusCode },
-      'verify request rejected',
+      LOG_MESSAGE.VERIFY_REQUEST_REJECTED,
     );
     return reply.code(error.statusCode).send({ error: error.code });
   }
 
   if (error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
-    request.log.warn('verify body too large');
-    return reply.code(413).send({ error: 'answer-too-large' });
+    request.log.warn(LOG_MESSAGE.VERIFY_BODY_TOO_LARGE);
+    return reply.code(HTTP_STATUS.PAYLOAD_TOO_LARGE).send({ error: API_ERROR.ANSWER_TOO_LARGE });
   }
 
   const validationError = error as FastifyError & { validation?: unknown };
   const badClientBody =
     validationError.validation !== undefined ||
-    error.statusCode === 400 ||
-    error.statusCode === 415;
+    error.statusCode === HTTP_STATUS.BAD_REQUEST ||
+    error.statusCode === HTTP_STATUS.UNSUPPORTED_MEDIA_TYPE;
   if (badClientBody) {
-    request.log.warn('verify body rejected');
-    return reply.code(400).send({ error: 'bad-body' });
+    request.log.warn(LOG_MESSAGE.VERIFY_BODY_REJECTED);
+    return reply.code(HTTP_STATUS.BAD_REQUEST).send({ error: API_ERROR.BAD_BODY });
   }
 
-  request.log.error(error, 'verify failed unexpectedly');
-  return reply.code(500).send({ error: 'internal-server-error' });
+  request.log.error(error, LOG_MESSAGE.VERIFY_FAILED_UNEXPECTEDLY);
+  return reply
+    .code(HTTP_STATUS.INTERNAL_SERVER_ERROR)
+    .send({ error: API_ERROR.INTERNAL_SERVER_ERROR });
 }
