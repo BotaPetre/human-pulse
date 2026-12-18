@@ -56,7 +56,10 @@ export class AndroidProofChecker implements IProofChecker {
   ) {
     this.config = config;
     this.expectedAppSigningCertSha256 = normalizeHexFingerprint(expectedAppSigningCertSha256);
-    this.inspect = inspector ?? inspectDeviceProof;
+    this.inspect = inspectDeviceProof;
+    if (inspector !== undefined) {
+      this.inspect = inspector;
+    }
   }
 
   /** Checks the attestation first, then device trust facts, and only then spends time on the run signature. */
@@ -72,10 +75,15 @@ export class AndroidProofChecker implements IProofChecker {
         return { status: 'unavailable', detail: inspection.detail };
       }
 
+      let detail = inspection.reason;
+      if (inspection.detail !== undefined) {
+        detail = inspection.detail;
+      }
+
       return {
         status: 'fail',
         reason: 'chip-proof-rejected',
-        detail: inspection.detail ?? inspection.reason,
+        detail,
         logFacts: emptyLogFacts(),
       };
     }
