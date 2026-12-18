@@ -1,5 +1,12 @@
+x-service-logging: &service-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '5'
+
 services:
   caddy:
+    logging: *service-logging
     image: caddy:2-alpine
     restart: unless-stopped
     # Open to the internet: HTTP (for certificate setup) and HTTPS
@@ -19,6 +26,7 @@ services:
       - api
 
   api:
+    logging: *service-logging
     build: ../api
     restart: unless-stopped
     # Reachable only by other containers here (Caddy), not from the internet
@@ -26,6 +34,9 @@ services:
       - '8787'
     environment:
       HP_ANDROID_DEVICE_PROOF_URL: http://android-device-proof:8788
+      HP_ANDROID_APP_SIGNING_CERT_SHA256: ${HP_ANDROID_APP_SIGNING_CERT_SHA256:-}
+      HP_VERIFY_RATE_LIMIT_PER_MINUTE: ${HP_VERIFY_RATE_LIMIT_PER_MINUTE:-30}
+      HP_ANSWER_MAX_BYTES: ${HP_ANSWER_MAX_BYTES:-2097152}
       # Caddy is one proxy hop in front, so the api reads the phone's IP from X-Forwarded-For
       HP_TRUST_PROXY_HOPS: 1
     networks:
@@ -35,6 +46,7 @@ services:
       - android-device-proof
 
   android-device-proof:
+    logging: *service-logging
     build: ../device-proof/android
     restart: unless-stopped
     # Only on the "back" network, so only the api can reach it (not Caddy, not the internet)

@@ -18,7 +18,7 @@ afterEach(() => {
   mock.timers.reset();
 });
 
-describe('POST /v1/exam', () => {
+describe('POST /v1/start-exam', () => {
   it('returns a device task, expiry, attempts and a human task', async () => {
     const app = createTestApp();
     const response = await postExam(app, validBody);
@@ -193,6 +193,8 @@ describe('ExamRepository', () => {
       createdAt: START_MS,
       expiresAt,
       attemptsUsed: 0,
+      attemptInProgress: false,
+      passed: false,
     };
   }
 

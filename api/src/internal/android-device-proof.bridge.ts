@@ -3,6 +3,8 @@
  * phone's chip proof. That app is internal: only the api can reach it, never the internet.
  */
 import type { IDeviceProofConfig } from '../config.ts';
+import { ERROR_MESSAGE } from '../error-messages.ts';
+import { API_ERROR, type DeviceSecurityLevel, type VerifiedBootState } from '../domain.ts';
 
 export interface IDeviceProofApp {
   name: string;
@@ -11,9 +13,9 @@ export interface IDeviceProofApp {
 
 /** What the phone's chip vouched for, as reported by android-device-proof. The api decides what to accept. */
 export interface IDeviceProofFacts {
-  securityLevel: 'TRUSTED_ENVIRONMENT' | 'STRONG_BOX';
+  securityLevel: DeviceSecurityLevel;
   deviceLocked: boolean;
-  verifiedBootState: 'VERIFIED' | 'SELF_SIGNED' | 'UNVERIFIED' | 'FAILED';
+  verifiedBootState: VerifiedBootState;
   verifiedBootKey?: string;
   verifiedBootHash?: string;
   apps: IDeviceProofApp[];
@@ -34,7 +36,7 @@ export interface IDeviceProofFacts {
 export type DeviceProofInspection =
   { genuine: true; facts: IDeviceProofFacts } | { genuine: false; reason: string; detail?: string };
 
-const UNAVAILABLE_REASON = 'device-proof-unavailable';
+const UNAVAILABLE_REASON = API_ERROR.DEVICE_PROOF_UNAVAILABLE;
 
 /**
  * The api's only way to ask the Kotlin android-device-proof app whether a phone's chip proof is genuine.
@@ -84,5 +86,9 @@ function readInspection(body: unknown): DeviceProofInspection {
     return body as DeviceProofInspection;
   }
 
-  return { genuine: false, reason: UNAVAILABLE_REASON, detail: 'unexpected answer' };
+  return {
+    genuine: false,
+    reason: UNAVAILABLE_REASON,
+    detail: ERROR_MESSAGE.UNEXPECTED_DEVICE_PROOF_ANSWER,
+  };
 }

@@ -1,6 +1,12 @@
 import type { FastifyInstance } from 'fastify';
+import { LOG_MESSAGE } from './log-messages.ts';
 import { buildApp } from './app.ts';
-import { loadExamConfig, loadServerConfig } from './config.ts';
+import {
+  loadDeviceProofConfig,
+  loadExamConfig,
+  loadServerConfig,
+  loadVerifyConfig,
+} from './config.ts';
 
 // SIGINT: Ctrl+C in a terminal. SIGTERM: the "please stop" sent by `docker stop`.
 const SHUTDOWN_SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
@@ -12,8 +18,10 @@ const SHUTDOWN_SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
 async function start(): Promise<void> {
   const server = loadServerConfig(process.env);
   const exam = loadExamConfig(process.env);
+  const deviceProof = loadDeviceProofConfig(process.env);
+  const verify = loadVerifyConfig(process.env);
 
-  const app = buildApp({ server, exam }, { logger: true });
+  const app = buildApp({ server, exam, deviceProof, verify }, { logger: true });
 
   closeOnShutdownSignal(app);
 
@@ -27,7 +35,7 @@ async function start(): Promise<void> {
 function closeOnShutdownSignal(app: FastifyInstance): void {
   for (const signal of SHUTDOWN_SIGNALS) {
     process.once(signal, () => {
-      app.log.info({ signal }, 'shutting down');
+      app.log.info({ signal }, LOG_MESSAGE.SHUTTING_DOWN);
       void app.close();
     });
   }
