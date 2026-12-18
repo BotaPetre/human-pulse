@@ -23,3 +23,11 @@ Open points: it needs the app distributed through Google Play and a Google Cloud
 Limit how many verifications one phone can do per day (for example, N per 24 h per `androidIdHash`, plus a cap per attestation key chain). This is the main lever against human farms and robot rigs, which reuse the same phones many times. Over the limit, either reject or lower the human score; to be decided.
 
 Where the daily counts are stored is still to be decided: in server memory (lost on restart, single instance only), a small local file or SQLite database, or a shared store such as Redis once there is more than one server instance. Keep only the hash and counts, never the raw Android ID, and drop counts older than a few days.
+
+## 5. Calm updates: deploy without losing open exams
+
+Open exams live only in the api's memory. When we deploy a new version, the restart drops every open exam. A user who is in the middle of a task then gets "exam not found" and has to start again.
+
+Calm updates avoid this. Start the new api first and send all new exams to it. Keep the old api running for 3 minutes (the exam lifetime) so its open exams can finish, then stop it. Caddy can route this: new exams go to the new api, and answers go to the api that created the exam (for example by a version prefix in `examId`). The result-token signing key must be the same on both, so tokens from either api verify.
+
+Open points: Compose has no built-in rolling update, so this needs a small deploy script or a second api service. Once exams live in a shared store such as Redis, any api can finish any exam and this step is no longer needed.
