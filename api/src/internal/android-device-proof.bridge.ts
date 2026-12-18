@@ -11,9 +11,9 @@ export interface IDeviceProofApp {
 
 /** What the phone's chip vouched for, as reported by android-device-proof. The api decides what to accept. */
 export interface IDeviceProofFacts {
-  securityLevel: string;
+  securityLevel: 'SOFTWARE' | 'TRUSTED_ENVIRONMENT' | 'STRONG_BOX';
   deviceLocked: boolean;
-  verifiedBootState: string;
+  verifiedBootState: 'VERIFIED' | 'SELF_SIGNED' | 'UNVERIFIED' | 'FAILED';
   verifiedBootKey?: string;
   verifiedBootHash?: string;
   apps: IDeviceProofApp[];

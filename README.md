@@ -95,6 +95,14 @@ its own fields, and a field never changes meaning. Unknown fields are rejected.
 Step 6 returns only `pass` or `fail` with the first failing reason. It has no pulse field and no
 result token yet.
 
+Rules for the later pulse calculation and answer checks:
+
+- Pulse calculation starts at 0, and each passing check adds points.
+- Missing data earns nothing.
+- When we add a signal, old apps receive a lower pulse and must update.
+- The api logs which checks ran on each attempt.
+- Every public path starts with `/v1/`. `/ping` stays internal.
+
 ## Device proof
 
 [`device-proof/android/`](device-proof/android/) is a small internal service (Kotlin, Java 21)

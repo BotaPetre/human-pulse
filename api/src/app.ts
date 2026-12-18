@@ -48,7 +48,10 @@ export function buildApp(config: IAppConfig, options: IAppOptions): FastifyInsta
     config.deviceProof,
     config.verify.androidAppSigningCertSha256,
   );
-  const proofChecker = options.proofChecker ?? defaultProofChecker;
+  let proofChecker: IProofChecker = defaultProofChecker;
+  if (options.proofChecker !== undefined) {
+    proofChecker = options.proofChecker;
+  }
   const verifyService = new VerifyService(examRepository, proofChecker);
   const examRateLimit = new IpRateLimit(config.exam.rateLimitPerMinute, RATE_LIMIT_WINDOW_MS);
   const verifyRateLimit = new IpRateLimit(config.verify.rateLimitPerMinute, RATE_LIMIT_WINDOW_MS);
