@@ -7,6 +7,8 @@ import type {
 } from './pulse.types.ts';
 import { median, sampleIntervalsMs } from './pulse-utils.ts';
 
+const MIN_TIMING_SAMPLES = 5;
+
 /** Real sensors have characteristic cadences, so impossible rates and large gaps reduce confidence. */
 export function checkSampleTiming(
   input: IPulseInput,
@@ -14,14 +16,19 @@ export function checkSampleTiming(
 ): IPulseCheckOutput {
   const seriesList = presentSensorSeries(input);
   if (seriesList.length === 0) {
-    return {
-      check: PULSE_CHECK.SAMPLE_TIMING,
-      result: PULSE_CHECK_RESULT.NO_DATA,
-      facts: {},
-    };
+    return noData();
   }
 
-  let passed = true;
+  // A handful of samples cannot establish either cadence or jitter, so it is insufficient evidence.
+  const everySeriesHasEnoughSamples = seriesList.every(
+    (series) => series.timestampsMs.length >= MIN_TIMING_SAMPLES,
+  );
+  if (!everySeriesHasEnoughSamples) {
+    return noData();
+  }
+
+  // Measure each supplied stream independently because one impossible stream reduces confidence.
+  let everySensorTimingIsPlausible = true;
   let sensorCount = 0;
   let fastestMedianMs: number | undefined;
   let slowestMedianMs: number | undefined;
@@ -30,7 +37,7 @@ export function checkSampleTiming(
     const intervals = sampleIntervalsMs(series.timestampsMs);
     const medianIntervalMs = median(intervals);
     if (medianIntervalMs === undefined || medianIntervalMs <= 0) {
-      passed = false;
+      everySensorTimingIsPlausible = false;
       continue;
     }
 
@@ -46,30 +53,33 @@ export function checkSampleTiming(
     if (jitterRatio !== undefined && jitterRatio > maxObservedJitterRatio) {
       maxObservedJitterRatio = jitterRatio;
     }
-    if (
-      medianIntervalMs < settings.minIntervalMs ||
-      medianIntervalMs > settings.maxIntervalMs ||
-      jitterRatio === undefined ||
-      jitterRatio < settings.minJitterRatio ||
-      jitterRatio > settings.maxJitterRatio
-    ) {
-      passed = false;
+
+    const medianIntervalIsPlausible =
+      medianIntervalMs >= settings.minIntervalMs && medianIntervalMs <= settings.maxIntervalMs;
+
+    let jitterIsPlausible = false;
+    if (jitterRatio !== undefined) {
+      jitterIsPlausible =
+        jitterRatio >= settings.minJitterRatio && jitterRatio <= settings.maxJitterRatio;
+    }
+
+    const sensorTimingIsPlausible = medianIntervalIsPlausible && jitterIsPlausible;
+    if (!sensorTimingIsPlausible) {
+      everySensorTimingIsPlausible = false;
     }
   }
 
   if (sensorCount === 0) {
-    return {
-      check: PULSE_CHECK.SAMPLE_TIMING,
-      result: PULSE_CHECK_RESULT.NO_DATA,
-      facts: {},
-    };
+    return noData();
   }
 
+  // Every supplied sensor must pass; one impossible stream is enough to fail the check.
   let result: PulseCheckResult = PULSE_CHECK_RESULT.FAIL;
-  if (passed) {
+  if (everySensorTimingIsPlausible) {
     result = PULSE_CHECK_RESULT.PASS;
   }
 
+  // Report only aggregate timing facts, never the underlying timestamp series.
   const facts: Record<string, number> = {
     sensorCount,
     maxObservedJitterRatio,
@@ -115,5 +125,16 @@ function timingJitterRatio(intervals: number[], medianIntervalMs: number): numbe
     return undefined;
   }
 
-  return medianDeviationMs / medianIntervalMs;
+  const jitterRatio = medianDeviationMs / medianIntervalMs;
+
+  return jitterRatio;
+}
+
+/** Missing or very short sensor streams earn nothing because cadence cannot be established. */
+function noData(): IPulseCheckOutput {
+  return {
+    check: PULSE_CHECK.SAMPLE_TIMING,
+    result: PULSE_CHECK_RESULT.NO_DATA,
+    facts: {},
+  };
 }

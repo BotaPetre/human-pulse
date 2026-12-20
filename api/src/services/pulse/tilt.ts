@@ -25,10 +25,11 @@ export function checkTilt(input: IPulseInput, settings: ITiltPulseSettings): IPu
       analysis.reactionMs <= settings.maxReactionMs;
   }
 
-  const passed = analysis.reachTimestampMs !== undefined && analysis.holdPassed && reactionIsHuman;
+  const tiltWasReached = analysis.reachTimestampMs !== undefined;
+  const tiltEvidencePassed = tiltWasReached && analysis.holdPassed && reactionIsHuman;
   let result: typeof PULSE_CHECK_RESULT.PASS | typeof PULSE_CHECK_RESULT.FAIL =
     PULSE_CHECK_RESULT.FAIL;
-  if (passed) {
+  if (tiltEvidencePassed) {
     result = PULSE_CHECK_RESULT.PASS;
   }
 

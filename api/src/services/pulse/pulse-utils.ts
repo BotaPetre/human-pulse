@@ -32,7 +32,9 @@ export function median(values: number[]): number | undefined {
     return undefined;
   }
 
-  return (lower + upper) / 2;
+  const medianValue = (lower + upper) / 2;
+
+  return medianValue;
 }
 
 /** Sample timing checks work on gaps rather than absolute timestamps because recording starts at zero. */
@@ -60,10 +62,16 @@ export function rootMeanSquare(values: number[]): number | undefined {
     squares += value * value;
   }
 
-  return Math.sqrt(squares / values.length);
+  const meanSquare = squares / values.length;
+  const rootMeanSquareValue = Math.sqrt(meanSquare);
+
+  return rootMeanSquareValue;
 }
 
-/** Correlation compares waveform shape while ignoring constant offsets in either series. */
+/**
+ * Returns Pearson correlation from -1 to 1. Positive values mean the waveforms rise and fall
+ * together, zero means no linear relationship, and negative values mean they move oppositely.
+ */
 export function correlation(first: number[], second: number[]): number | undefined {
   const count = Math.min(first.length, second.length);
   if (count < 5) {
@@ -98,12 +106,14 @@ export function correlation(first: number[], second: number[]): number | undefin
     }
   }
 
-  const denominator = Math.sqrt(firstVariance * secondVariance);
-  if (denominator === 0) {
+  const combinedSpread = Math.sqrt(firstVariance * secondVariance);
+  if (combinedSpread === 0) {
     return undefined;
   }
 
-  return covariance / denominator;
+  const normalizedCorrelation = covariance / combinedSpread;
+
+  return normalizedCorrelation;
 }
 
 /** Vector magnitude is needed often enough that centralizing it avoids inconsistent axis handling. */

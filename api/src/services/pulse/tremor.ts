@@ -18,6 +18,7 @@ export function checkTremor(input: IPulseInput, settings: ITremorPulseSettings):
     return noData();
   }
 
+  // The held-hand period starts at the tilt prompt and is capped to bound CPU use.
   const availableWindowMs = placePromptMs - tiltPromptMs;
   if (availableWindowMs < settings.minWindowMs) {
     return noData();
@@ -35,14 +36,14 @@ export function checkTremor(input: IPulseInput, settings: ITremorPulseSettings):
     const x = series.x[index];
     const y = series.y[index];
     const z = series.z[index];
-    if (
-      timestampMs === undefined ||
-      x === undefined ||
-      y === undefined ||
-      z === undefined ||
-      timestampMs < tiltPromptMs ||
-      timestampMs >= windowEndMs
-    ) {
+    const sampleIsComplete =
+      timestampMs !== undefined && x !== undefined && y !== undefined && z !== undefined;
+    if (!sampleIsComplete) {
+      continue;
+    }
+
+    const sampleIsInsideWindow = timestampMs >= tiltPromptMs && timestampMs < windowEndMs;
+    if (!sampleIsInsideWindow) {
       continue;
     }
 
@@ -59,6 +60,8 @@ export function checkTremor(input: IPulseInput, settings: ITremorPulseSettings):
     return noData();
   }
   const sampleHz = 1000 / medianIntervalMs;
+
+  // Compare axes independently because hand tremor may be clearest on any one axis.
   const xValues = centerValues(rows.map((row) => row.x));
   const yValues = centerValues(rows.map((row) => row.y));
   const zValues = centerValues(rows.map((row) => row.z));
@@ -88,8 +91,9 @@ export function checkTremor(input: IPulseInput, settings: ITremorPulseSettings):
   }
   const gyroRmsDegS = rootMeanSquare(magnitudes);
 
+  const tremorBandIsPresent = bandRatio >= settings.minBandRatio;
   let result: PulseCheckResult = PULSE_CHECK_RESULT.FAIL;
-  if (bandRatio >= settings.minBandRatio) {
+  if (tremorBandIsPresent) {
     result = PULSE_CHECK_RESULT.PASS;
   }
 
@@ -147,7 +151,9 @@ function frequencyBandRatio(
     return undefined;
   }
 
-  return bandPower / totalPower;
+  const frequencyBandRatio = bandPower / totalPower;
+
+  return frequencyBandRatio;
 }
 
 /** Goertzel power evaluates one frequency bin in linear time and avoids trigonometry inside the sample loop. */
@@ -168,11 +174,12 @@ function goertzelPower(values: number[], mean: number, bin: number): number {
     previous = current;
   }
 
-  return (
+  const frequencyBinPower =
     previousPrevious * previousPrevious +
     previous * previous -
-    coefficient * previous * previousPrevious
-  );
+    coefficient * previous * previousPrevious;
+
+  return frequencyBinPower;
 }
 
 /** Missing events or gyroscope data earns nothing because a held-hand window cannot be established. */

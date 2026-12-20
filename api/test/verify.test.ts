@@ -94,16 +94,16 @@ function answerText(exam: { examGUID: string; humanTask: unknown }): string {
     humanTask: exam.humanTask,
     sensors: {
       accelerometer: {
-        timestampsMs: [0, 20, 41],
-        x: [0.1, 0.2, 0.3],
-        y: [1.1, 1.2, 1.3],
-        z: [9.7, 9.8, 9.9],
+        timestampsMs: [0, 20, 41, 61, 82],
+        x: [0.1, 0.2, 0.3, 0.4, 0.5],
+        y: [1.1, 1.2, 1.3, 1.4, 1.5],
+        z: [9.7, 9.8, 9.9, 10.0, 10.1],
       },
       gyroscope: {
-        timestampsMs: [0, 20, 41],
-        x: [0.01, 0.02, 0.03],
-        y: [0.01, 0.02, 0.03],
-        z: [0.01, 0.02, 0.03],
+        timestampsMs: [0, 20, 41, 61, 82],
+        x: [0.01, 0.02, 0.03, 0.04, 0.05],
+        y: [0.01, 0.02, 0.03, 0.04, 0.05],
+        z: [0.01, 0.02, 0.03, 0.04, 0.05],
       },
     },
     events: [

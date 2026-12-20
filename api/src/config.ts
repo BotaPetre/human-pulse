@@ -110,7 +110,14 @@ const pulseConfigSchema = {
         },
         faceDown: {
           type: 'object',
-          required: ['weight', 'maxStillMotion', 'maxFlatDeg', 'minStartAngleDeg', 'stillWindowMs'],
+          required: [
+            'weight',
+            'maxStillMotion',
+            'maxFlatDeg',
+            'minStartAngleDeg',
+            'stillWindowMs',
+            'postBuzzSettleMs',
+          ],
           additionalProperties: false,
           properties: {
             weight: weightSchema,
@@ -291,7 +298,36 @@ export function loadPulseConfig(env: NodeJS.ProcessEnv): IPulseConfig {
     throw new Error(`pulse check weights must total 100, got ${weightTotal}`);
   }
 
+  validatePulseRanges(config);
+
   return config;
+}
+
+/** Inverted ranges would silently make checks unusable, so startup rejects them as config bugs. */
+function validatePulseRanges(config: IPulseConfig): void {
+  const invalidRanges: string[] = [];
+  if (config.checks.tilt.minReactionMs > config.checks.tilt.maxReactionMs) {
+    invalidRanges.push('tilt reaction');
+  }
+  if (config.checks.tremor.minWindowMs > config.checks.tremor.maxWindowMs) {
+    invalidRanges.push('tremor window');
+  }
+  if (config.checks.tremor.tremorLowHz > config.checks.tremor.tremorHighHz) {
+    invalidRanges.push('tremor band');
+  }
+  if (config.checks.tremor.totalLowHz > config.checks.tremor.totalHighHz) {
+    invalidRanges.push('tremor total band');
+  }
+  if (config.checks.sampleTiming.minIntervalMs > config.checks.sampleTiming.maxIntervalMs) {
+    invalidRanges.push('sample interval');
+  }
+  if (config.checks.sampleTiming.minJitterRatio > config.checks.sampleTiming.maxJitterRatio) {
+    invalidRanges.push('sample jitter');
+  }
+
+  if (invalidRanges.length > 0) {
+    throw new Error(`pulse config has inverted ranges: ${invalidRanges.join(', ')}`);
+  }
 }
 
 /** Keeps Ajv's strict no-coercion behavior aligned with the answer validation used by verify. */

@@ -33,6 +33,7 @@ export function checkBuzz(input: IPulseInput, settings: IBuzzPulseSettings): IPu
     return noData();
   }
 
+  // Differentiate acceleration so slow pose changes do not hide short vibration disturbances.
   const energy = accelerationChangeEnergy(series);
   const segments = patternSegments(input.humanTask.buzzPatternMs, buzzStartedMs);
   const patternEndMs =
@@ -41,7 +42,9 @@ export function checkBuzz(input: IPulseInput, settings: IBuzzPulseSettings): IPu
   const windowEndMs = patternEndMs + settings.afterMs;
   const windowEnergy: IEnergySample[] = [];
   for (const sample of energy) {
-    if (sample.timestampMs >= windowStartMs && sample.timestampMs <= windowEndMs) {
+    const sampleIsInsideBuzzWindow =
+      sample.timestampMs >= windowStartMs && sample.timestampMs <= windowEndMs;
+    if (sampleIsInsideBuzzWindow) {
       windowEnergy.push(sample);
     }
   }
@@ -49,6 +52,14 @@ export function checkBuzz(input: IPulseInput, settings: IBuzzPulseSettings): IPu
     return noData();
   }
 
+  // A constant stream is real evidence against vibration; it is not merely missing data.
+  const measuredValues = windowEnergy.map((sample) => sample.energy);
+  const measuredSignalVaries = valuesVary(measuredValues);
+  if (!measuredSignalVaries) {
+    return flatSignalFailure(windowEnergy.length);
+  }
+
+  // Phone vibration reaches the sensor after a small delay, so compare several bounded lags.
   let bestCorrelation: number | undefined;
   let bestLagMs = 0;
   for (let lagMs = 0; lagMs <= settings.maxLagMs; lagMs += settings.lagStepMs) {
@@ -60,7 +71,9 @@ export function checkBuzz(input: IPulseInput, settings: IBuzzPulseSettings): IPu
     }
 
     const match = correlation(expected, measured);
-    if (match !== undefined && (bestCorrelation === undefined || match > bestCorrelation)) {
+    const matchIsBest =
+      match !== undefined && (bestCorrelation === undefined || match > bestCorrelation);
+    if (matchIsBest) {
       bestCorrelation = match;
       bestLagMs = lagMs;
     }
@@ -69,8 +82,9 @@ export function checkBuzz(input: IPulseInput, settings: IBuzzPulseSettings): IPu
     return noData();
   }
 
+  const patternWasDetected = bestCorrelation >= settings.minCorrelation;
   let result: PulseCheckResult = PULSE_CHECK_RESULT.FAIL;
-  if (bestCorrelation >= settings.minCorrelation) {
+  if (patternWasDetected) {
     result = PULSE_CHECK_RESULT.PASS;
   }
 
@@ -93,7 +107,9 @@ function accelerationChangeEnergy(series: ISensorSeries): IEnergySample[] {
     const x = series.x[index];
     const y = series.y[index];
     const z = series.z[index];
-    if (timestampMs !== undefined && x !== undefined && y !== undefined && z !== undefined) {
+    const sampleIsComplete =
+      timestampMs !== undefined && x !== undefined && y !== undefined && z !== undefined;
+    if (sampleIsComplete) {
       rows.push({ timestampMs, x, y, z });
     }
   }
@@ -107,9 +123,12 @@ function accelerationChangeEnergy(series: ISensorSeries): IEnergySample[] {
       continue;
     }
 
+    const xChange = current.x - previous.x;
+    const yChange = current.y - previous.y;
+    const zChange = current.z - previous.z;
     energy.push({
       timestampMs: current.timestampMs,
-      energy: magnitude3(current.x - previous.x, current.y - previous.y, current.z - previous.z),
+      energy: magnitude3(xChange, yChange, zChange),
     });
   }
 
@@ -140,16 +159,41 @@ function patternSegments(patternMs: number[], startMs: number): IPatternSegment[
 /** Binary expected vibration is enough because correlation measures shape, not vibration strength. */
 function patternIsOn(segments: IPatternSegment[], timestampMs: number, lagMs: number): number {
   for (const segment of segments) {
-    if (
-      segment.on &&
-      timestampMs >= segment.startMs + lagMs &&
-      timestampMs < segment.endMs + lagMs
-    ) {
+    const shiftedStartMs = segment.startMs + lagMs;
+    const shiftedEndMs = segment.endMs + lagMs;
+    const sampleIsInsideOnSegment =
+      segment.on && timestampMs >= shiftedStartMs && timestampMs < shiftedEndMs;
+    if (sampleIsInsideOnSegment) {
       return 1;
     }
   }
 
   return 0;
+}
+
+/** Exact constants fail closed as absent vibration instead of receiving no-data for free. */
+function valuesVary(values: number[]): boolean {
+  const firstValue = values[0];
+  if (firstValue === undefined) {
+    return false;
+  }
+
+  for (const value of values) {
+    if (value !== firstValue) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/** A flat acceleration stream cannot contain the requested vibration pattern. */
+function flatSignalFailure(energySamples: number): IPulseCheckOutput {
+  return {
+    check: PULSE_CHECK.BUZZ,
+    result: PULSE_CHECK_RESULT.FAIL,
+    facts: { correlation: 0, lagMs: 0, energySamples },
+  };
 }
 
 /** Missing accelerometer data or the buzz event earns nothing because the pattern cannot be compared. */

@@ -49,13 +49,14 @@ export function buildTiltPoints(
     const x = series.x[index];
     const y = series.y[index];
     const z = series.z[index];
-    if (
-      timestampMs === undefined ||
-      x === undefined ||
-      y === undefined ||
-      z === undefined ||
-      timestampMs < promptTimestampMs
-    ) {
+    const sampleIsComplete =
+      timestampMs !== undefined && x !== undefined && y !== undefined && z !== undefined;
+    if (!sampleIsComplete) {
+      continue;
+    }
+
+    const sampleIsAfterPrompt = timestampMs >= promptTimestampMs;
+    if (!sampleIsAfterPrompt) {
       continue;
     }
 
@@ -133,29 +134,38 @@ function measureHold(
 
   const holdEndMs = reachTimestampMs + humanTask.tiltHoldMs;
   const minimumHeldDeg = humanTask.tiltMinDeg - settings.holdToleranceDeg;
-  let passed = true;
+  let holdIsContinuous = true;
   let previousTimestampMs = reachTimestampMs;
   let lastTimestampMs = reachTimestampMs;
   for (const point of points) {
-    if (point.timestampMs < reachTimestampMs || point.timestampMs > holdEndMs) {
+    const pointIsInsideHold =
+      point.timestampMs >= reachTimestampMs && point.timestampMs <= holdEndMs;
+    if (!pointIsInsideHold) {
       continue;
     }
 
-    if (point.timestampMs - previousTimestampMs > settings.maxHoldGapMs) {
-      passed = false;
+    const gapIsTooLarge = point.timestampMs - previousTimestampMs > settings.maxHoldGapMs;
+    if (gapIsTooLarge) {
+      holdIsContinuous = false;
     }
-    if (point.mainDeg < minimumHeldDeg) {
-      passed = false;
+
+    const tiltDropsTooFar = point.mainDeg < minimumHeldDeg;
+    if (tiltDropsTooFar) {
+      holdIsContinuous = false;
     }
+
     previousTimestampMs = point.timestampMs;
     if (point.timestampMs > lastTimestampMs) {
       lastTimestampMs = point.timestampMs;
     }
   }
 
-  if (holdEndMs - lastTimestampMs > settings.maxHoldGapMs) {
-    passed = false;
+  const finalGapIsTooLarge = holdEndMs - lastTimestampMs > settings.maxHoldGapMs;
+  if (finalGapIsTooLarge) {
+    holdIsContinuous = false;
   }
 
-  return { passed, observedMs: lastTimestampMs - reachTimestampMs };
+  const observedMs = lastTimestampMs - reachTimestampMs;
+
+  return { passed: holdIsContinuous, observedMs };
 }
