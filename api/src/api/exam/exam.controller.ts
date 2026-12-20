@@ -1,31 +1,12 @@
 import type { FastifyInstance } from 'fastify';
-import { API_ERROR, EXAM_PLATFORM_VALUES } from '../domain.ts';
-import { HTTP_STATUS } from '../http-status.ts';
-import { LOG_MESSAGE } from '../log-messages.ts';
-import { EXAM_MAX_ATTEMPTS, type ExamPlatform } from '../repositories/exam.repository.ts';
-import { createIpRateLimitHook } from './ip-rate-limit.hook.ts';
-import { TooManyOpenExamsError, type ExamService } from '../services/exam.service.ts';
-import type { IpRateLimit } from '../utils/ip-rate-limit.ts';
-
-interface IExamBody {
-  customerRequestGUID: string;
-  platform: ExamPlatform;
-  lib: string;
-}
-
-const examBodySchema = {
-  type: 'object',
-  required: ['customerRequestGUID', 'platform', 'lib'],
-  additionalProperties: false,
-  properties: {
-    // Made by the customer backend for one action, e.g. with crypto.randomUUID()
-    // Fastify's built-in uuid format also allows a 'urn:uuid:' prefix; 36 is the plain GUID length
-    customerRequestGUID: { type: 'string', format: 'uuid', maxLength: 36 },
-    platform: { type: 'string', enum: EXAM_PLATFORM_VALUES },
-    // Self-reported library version, for stats and update messages
-    lib: { type: 'string', minLength: 1, maxLength: 64 },
-  },
-} as const;
+import { API_ERROR } from '../../domain.ts';
+import { HTTP_STATUS } from '../../http-status.ts';
+import { LOG_MESSAGE } from '../../log-messages.ts';
+import { EXAM_MAX_ATTEMPTS } from '../../repositories/exam.repository.ts';
+import { createIpRateLimitHook } from '../hooks/ip-rate-limit.hook.ts';
+import { TooManyOpenExamsError, type ExamService } from '../../services/exam.service.ts';
+import type { IpRateLimit } from '../../utils/ip-rate-limit.ts';
+import { examBodySchema, type IExamBody } from './exam.schema.ts';
 
 /**
  * The app's first call: it brings the customer request GUID and gets back the device task for

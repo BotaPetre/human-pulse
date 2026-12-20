@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
-import { API_ERROR } from '../domain.ts';
-import { HTTP_STATUS } from '../http-status.ts';
-import type { IpRateLimit } from '../utils/ip-rate-limit.ts';
+import { API_ERROR } from '../../domain.ts';
+import { HTTP_STATUS } from '../../http-status.ts';
+import type { IpRateLimit } from '../../utils/ip-rate-limit.ts';
 
 /** Counts one IP before the body is read, so repeated floods stay cheap. */
 export function createIpRateLimitHook(
