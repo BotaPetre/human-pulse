@@ -1,8 +1,8 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { IDeviceProofConfig, IExamConfig, IServerConfig, IVerifyConfig } from './config.ts';
-import { registerExamController } from './api/exam.controller.ts';
-import { registerVerifyController } from './api/verify.controller.ts';
-import { registerPingController } from './api/ping.controller.ts';
+import { registerExamController } from './api/exam/exam.controller.ts';
+import { registerVerifyController } from './api/verify/verify.controller.ts';
+import { registerPingController } from './api/health/ping.controller.ts';
 import { ExamRepository } from './repositories/exam.repository.ts';
 import { ExamService } from './services/exam.service.ts';
 import { AndroidProofChecker, type IProofChecker } from './services/proof/android.proof.ts';
