@@ -42,7 +42,8 @@ for Caddy), `HP_MAX_OPEN_EXAMS` (default 10000), `HP_EXAM_RATE_LIMIT_PER_MINUTE`
 per IP), `HP_VERIFY_RATE_LIMIT_PER_MINUTE` (default 30 per IP), `HP_ANSWER_MAX_BYTES`
 (default 2 MiB unpacked), `HP_ANDROID_APP_SIGNING_CERT_SHA256` (required, 64 hex
 characters, colons allowed), `HP_ANDROID_DEVICE_PROOF_URL` (default
-`http://127.0.0.1:8788`), `HP_ANDROID_DEVICE_PROOF_TIMEOUT_MS` (default 2000), and
+`http://127.0.0.1:8788`), `HP_ANDROID_DEVICE_PROOF_TIMEOUT_MS` (default 2000),
+`HP_PULSE_CONFIG_FILE` (empty means the built-in `api/config/pulse.json`), and
 `HP_DOMAIN` for Caddy.
 
 Tests: `npm test`.
@@ -82,7 +83,7 @@ POST /v1/verify-exam
   "answer": "{\"examGUID\":...,\"humanTask\":...,\"sensors\":...,\"events\":...}"
 }
 
-200 { "verdict": "pass" | "fail", "attempt": 1, "attemptsLeft": 2, "reasons": [] }
+200 { "verdict": "pass" | "fail", "humanPulse": 0-100, "attempt": 1, "attemptsLeft": 2, "reasons": [] }
 400 bad body or answer   404 unknown or expired exam   409 no attempt available
 413 answer too large     429 too many from this IP      503 device proof unavailable
 ```
@@ -94,16 +95,43 @@ milliseconds since answer recording started. Sensor values keep the sensor's own
 values, not widened to 64-bit). There is no version field: each later check reads its own fields,
 and a field never changes meaning. Unknown fields are rejected.
 
-`POST /v1/verify-exam` returns only `pass` or `fail` with the first failing reason. It has no
-pulse field and no result token yet.
+`POST /v1/verify-exam` returns `humanPulse`, an integer from 0 to 100. A pass returns the
+calculated value. Every fail returns `humanPulse: 0`, whatever the real value was, so a bot cannot
+learn how close it came. The real value and a small numeric breakdown are only in the server log.
 
-Rules for the later pulse calculation and answer checks:
+Before pulse calculation, impossible answer structures always fail with `answer-invalid` in every
+mode. Examples are mismatched parallel sensor lengths, decreasing timestamps, negative timestamps,
+a recording longer than `maxRunMs`, or a recording that could not fit between exam creation and
+verification.
 
-- Pulse calculation starts at 0, and each passing check adds points.
-- Missing data earns nothing.
-- When we add a signal, old apps receive a lower pulse and must update.
-- The api logs which checks ran on each attempt.
-- Every public path starts with `/v1/`. `/ping` stays internal.
+Pulse calculation starts at 0, and each passing check adds its configured points. Missing data
+earns nothing and is not a public failure reason. The checks are:
+
+- `tilt`: the requested tilt was reached, held, and started with human-like reaction time.
+  Public reason on failure: `tilt-not-done`.
+- `gyroAgreesWithTilt`: integrated gyroscope motion roughly agrees with rotation-vector motion.
+  Public reason on failure: `motion-not-human`.
+- `faceDown`: gravity shows the phone turning face down and then staying still.
+  Public reason on failure: `not-placed-face-down`.
+- `buzz`: accelerometer disturbance matches the randomized vibration pattern.
+  Public reason on failure: `motion-not-human`.
+- `tremor`: the held-hand period between the tilt and placement prompts contains small natural high-frequency motion.
+  Public reason on failure: `motion-not-human`.
+- `sampleTiming`: sensor intervals and jitter are plausible for real phone sensors.
+  Public reason on failure: `motion-not-human`.
+
+The answer events used by these checks are `tiltPromptShown`, `placePromptShown` and `buzzStarted`.
+Unknown event names are allowed and ignored, so later signals can add events without changing old ones.
+
+All pulse thresholds live in `api/config/pulse.json`. The file is validated at startup, unknown
+fields are rejected, and check weights must total exactly 100. `mode` is `shadow` by default: the
+pulse is calculated, logged and returned on pass, but does not decide the verdict. In `enforce` mode,
+`passMark` decides the verdict; `passMark.byPlatform` falls back to `passMark.default` when a
+platform is missing. Set `HP_PULSE_CONFIG_FILE` to use a private tuned file. In Compose, mount that
+file into the api container and set the variable to its container path.
+
+When we add a signal, old apps receive a lower pulse and must update. The api logs which checks ran
+on each attempt. Every public path starts with `/v1/`. `/ping` stays internal.
 
 ## Device proof
 

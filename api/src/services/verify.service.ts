@@ -4,6 +4,9 @@ import {
   EXAM_PLATFORM,
   PLACEMENT_ORIENTATION,
   PROOF_STATUS,
+  PULSE_CHECK,
+  PULSE_CHECK_RESULT,
+  PULSE_MODE,
   TILT_DIRECTION_VALUES,
   VERDICT,
   VERIFY_FAILURE_REASON,
@@ -19,6 +22,15 @@ import {
   type IHumanTask,
 } from '../repositories/exam.repository.ts';
 import type { IProofChecker, IProofLogFacts } from './proof/android.proof.ts';
+import { calculatePulse } from './pulse/pulse.ts';
+import type {
+  IAnswerEvent,
+  IPulseCalculation,
+  IPulseConfig,
+  IPulseLog,
+  ISensorSeries,
+  IVerifyAnswerSensors,
+} from './pulse/pulse.types.ts';
 
 export interface IVerifyRequest {
   examGUID: string;
@@ -31,6 +43,7 @@ export interface IVerifyRequest {
 
 export interface IVerifyResponse {
   verdict: Verdict;
+  humanPulse: number;
   attempt: number;
   attemptsLeft: number;
   reasons: string[];
@@ -40,25 +53,19 @@ export interface IVerifyCompletion {
   response: IVerifyResponse;
   logFacts: IProofLogFacts;
   proofDetail: string | undefined;
+  pulse: IPulseLog | undefined;
 }
 
-interface ISensorSeries {
-  timestampsMs: number[];
-  x: number[];
-  y: number[];
-  z: number[];
-}
-
-interface IVerifyAnswer {
+export interface IVerifyAnswer {
   examGUID: string;
   humanTask: IHumanTask;
-  sensors: {
-    accelerometer?: ISensorSeries;
-    gyroscope?: ISensorSeries;
-    gravity?: ISensorSeries;
-    rotationVector?: ISensorSeries;
-  };
-  events: { name: string; timestampMs: number }[];
+  sensors: IVerifyAnswerSensors;
+  events: IAnswerEvent[];
+}
+
+interface IAnswerStructureInspection {
+  valid: boolean;
+  recordingSpanMs: number;
 }
 
 /**
@@ -170,10 +177,12 @@ const validateAnswer = createAnswerValidator();
 export class VerifyService {
   private readonly repository: ExamRepository;
   private readonly proofChecker: IProofChecker;
+  private readonly pulseConfig: IPulseConfig;
 
-  constructor(repository: ExamRepository, proofChecker: IProofChecker) {
+  constructor(repository: ExamRepository, proofChecker: IProofChecker, pulseConfig: IPulseConfig) {
     this.repository = repository;
     this.proofChecker = proofChecker;
+    this.pulseConfig = pulseConfig;
   }
 
   /**
@@ -202,8 +211,9 @@ export class VerifyService {
   }
 
   /**
-   * Checks one reserved exam answer: platform support, device proof, chip signature, and equality
-   * with the stored exam. Attempt reservation and release remain the caller's responsibility.
+   * Checks one reserved exam answer: platform support, device proof, chip signature, equality
+   * with the stored exam, structural consistency and the human pulse. Attempt reservation and
+   * release remain the caller's responsibility.
    */
   private async verifyExamAnswer(
     exam: IExam,
@@ -230,7 +240,14 @@ export class VerifyService {
       );
     }
     if (proofResult.status === PROOF_STATUS.FAIL) {
-      return this.completion(exam, attempt, VERDICT.FAIL, [proofResult.reason], proofResult);
+      return this.completion(
+        exam,
+        attempt,
+        VERDICT.FAIL,
+        [proofResult.reason],
+        proofResult,
+        undefined,
+      );
     }
 
     const answer = parseAnswer(request.answer);
@@ -243,10 +260,39 @@ export class VerifyService {
         VERDICT.FAIL,
         [VERIFY_FAILURE_REASON.ANSWER_MISMATCH],
         proofResult,
+        undefined,
       );
     }
 
-    return this.completion(exam, attempt, VERDICT.PASS, [], proofResult);
+    const structure = inspectAnswerStructure(answer);
+    if (!answerStructureIsValid(structure, exam, Date.now())) {
+      return this.completion(
+        exam,
+        attempt,
+        VERDICT.FAIL,
+        [VERIFY_FAILURE_REASON.ANSWER_INVALID],
+        proofResult,
+        undefined,
+      );
+    }
+
+    const pulseCalculation = calculatePulse(
+      { humanTask: exam.humanTask, sensors: answer.sensors, events: answer.events },
+      this.pulseConfig.checks,
+    );
+    const pulse = buildPulseLog(this.pulseConfig, exam, pulseCalculation);
+    if (this.pulseConfig.mode === PULSE_MODE.ENFORCE && pulse.value < pulse.passMark) {
+      return this.completion(
+        exam,
+        attempt,
+        VERDICT.FAIL,
+        pulseFailureReasons(pulseCalculation),
+        proofResult,
+        pulse,
+      );
+    }
+
+    return this.completion(exam, attempt, VERDICT.PASS, [], proofResult, pulse);
   }
 
   /** Builds separate public response and internal log fields so proof details are never inside the object returned to the phone. */
@@ -256,11 +302,18 @@ export class VerifyService {
     verdict: Verdict,
     reasons: string[],
     proofResult: { logFacts: IProofLogFacts; detail?: string | undefined },
+    pulse: IPulseLog | undefined,
   ): IVerifyCompletion {
+    let humanPulse = 0;
+    if (verdict === VERDICT.PASS && pulse !== undefined) {
+      humanPulse = pulse.value;
+    }
+
     return {
       // user-facing data
       response: {
         verdict,
+        humanPulse,
         attempt,
         attemptsLeft: EXAM_MAX_ATTEMPTS - exam.attemptsUsed,
         reasons,
@@ -268,6 +321,7 @@ export class VerifyService {
       // internal use only
       logFacts: proofResult.logFacts,
       proofDetail: proofResult.detail,
+      pulse,
     };
   }
 }
@@ -294,4 +348,125 @@ function createAnswerValidator() {
   formatsPlugin.default(ajv);
 
   return ajv.compile(answerSchema);
+}
+
+/** Platform pass marks keep one deployment free to tune phones differently while retaining a safe default. */
+function passMarkForPlatform(config: IPulseConfig, exam: IExam): number {
+  const platformPassMark = config.passMark.byPlatform[exam.platform];
+  if (platformPassMark !== undefined) {
+    return platformPassMark;
+  }
+
+  return config.passMark.default;
+}
+
+/** Internal logs may contain the real pulse and derived numbers, unlike the anti-oracle public failure response. */
+function buildPulseLog(
+  config: IPulseConfig,
+  exam: IExam,
+  calculation: IPulseCalculation,
+): IPulseLog {
+  return {
+    mode: config.mode,
+    value: calculation.value,
+    passMark: passMarkForPlatform(config, exam),
+    checks: calculation.checks,
+  };
+}
+
+/** Structural impossibilities mean tampering or an app bug, so they fail before pulse mode is considered. */
+function inspectAnswerStructure(answer: IVerifyAnswer): IAnswerStructureInspection {
+  let valid = true;
+  let recordingSpanMs = 0;
+  const sensorSeriesList = Object.values(answer.sensors);
+  for (const series of sensorSeriesList) {
+    if (series === undefined) {
+      continue;
+    }
+    if (!sensorSeriesLengthsMatch(series)) {
+      valid = false;
+    }
+
+    let previousTimestampMs: number | undefined;
+    for (const timestampMs of series.timestampsMs) {
+      if (timestampMs < 0) {
+        valid = false;
+      }
+      if (previousTimestampMs !== undefined && timestampMs <= previousTimestampMs) {
+        valid = false;
+      }
+      if (timestampMs > recordingSpanMs) {
+        recordingSpanMs = timestampMs;
+      }
+      previousTimestampMs = timestampMs;
+    }
+  }
+
+  for (const event of answer.events) {
+    if (event.timestampMs < 0) {
+      valid = false;
+    }
+    if (event.timestampMs > recordingSpanMs) {
+      recordingSpanMs = event.timestampMs;
+    }
+  }
+
+  return { valid, recordingSpanMs };
+}
+
+/** Parallel sensor arrays are indexed together, so unequal lengths make every later physical check meaningless. */
+function sensorSeriesLengthsMatch(series: ISensorSeries): boolean {
+  const timestampCount = series.timestampsMs.length;
+  return (
+    series.x.length === timestampCount &&
+    series.y.length === timestampCount &&
+    series.z.length === timestampCount
+  );
+}
+
+/** Server elapsed time bounds what a phone could have recorded between exam creation and verification. */
+function answerStructureIsValid(
+  inspection: IAnswerStructureInspection,
+  exam: IExam,
+  nowMs: number,
+): boolean {
+  if (!inspection.valid) {
+    return false;
+  }
+  if (inspection.recordingSpanMs > exam.humanTask.maxRunMs) {
+    return false;
+  }
+
+  const serverElapsedMs = nowMs - exam.createdAt;
+  if (serverElapsedMs < inspection.recordingSpanMs) {
+    return false;
+  }
+
+  const buzzDurationMs = exam.humanTask.buzzPatternMs.reduce((sum, ms) => sum + ms, 0);
+  const minimumTaskMs = exam.humanTask.tiltHoldMs + buzzDurationMs;
+
+  return serverElapsedMs >= minimumTaskMs;
+}
+
+/** Coarse reasons expose only failed evidence; missing data earns no points without becoming an accusation. */
+function pulseFailureReasons(calculation: IPulseCalculation): string[] {
+  const reasons: string[] = [];
+  for (const check of calculation.checks) {
+    if (check.result !== PULSE_CHECK_RESULT.FAIL) {
+      continue;
+    }
+
+    let reason: string = VERIFY_FAILURE_REASON.MOTION_NOT_HUMAN;
+    if (check.check === PULSE_CHECK.TILT) {
+      reason = VERIFY_FAILURE_REASON.TILT_NOT_DONE;
+    }
+    if (check.check === PULSE_CHECK.FACE_DOWN) {
+      reason = VERIFY_FAILURE_REASON.NOT_PLACED_FACE_DOWN;
+    }
+    if (!reasons.includes(reason)) {
+      reasons.push(reason);
+    }
+  }
+
+  return reasons;
 }

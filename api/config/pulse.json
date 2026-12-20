@@ -1,0 +1,57 @@
+{
+  "mode": "shadow",
+  "passMark": {
+    "default": 60,
+    "byPlatform": {
+      "android": 60
+    }
+  },
+  "checks": {
+    "tilt": {
+      "weight": 25,
+      "minReactionMs": 150,
+      "maxReactionMs": 3000,
+      "motionStartDeg": 5,
+      "holdToleranceDeg": 2,
+      "maxHoldGapMs": 150
+    },
+    "gyroAgreesWithTilt": {
+      "weight": 10,
+      "maxDifferenceDeg": 8
+    },
+    "faceDown": {
+      "weight": 15,
+      "maxStillMotion": 0.2,
+      "maxFlatDeg": 10,
+      "minStartAngleDeg": 20,
+      "stillWindowMs": 500,
+      "postBuzzSettleMs": 200
+    },
+    "buzz": {
+      "weight": 25,
+      "minCorrelation": 0.5,
+      "maxLagMs": 150,
+      "lagStepMs": 5,
+      "leadMs": 300,
+      "afterMs": 600
+    },
+    "tremor": {
+      "weight": 15,
+      "minBandRatio": 0.01,
+      "minWindowMs": 500,
+      "maxWindowMs": 1000,
+      "minSamples": 16,
+      "tremorLowHz": 7,
+      "tremorHighHz": 13,
+      "totalLowHz": 1,
+      "totalHighHz": 25
+    },
+    "sampleTiming": {
+      "weight": 10,
+      "minIntervalMs": 2,
+      "maxIntervalMs": 50,
+      "minJitterRatio": 0.0001,
+      "maxJitterRatio": 0.5
+    }
+  }
+}

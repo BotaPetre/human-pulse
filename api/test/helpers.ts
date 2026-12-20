@@ -1,8 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { buildApp, type IAppConfig, type IAppOptions } from '../src/app.ts';
+import { loadPulseConfig } from '../src/config.ts';
 import type { IProofChecker } from '../src/services/proof/android.proof.ts';
 
 export const VALID_CUSTOMER_REQUEST_GUID = '3f2b8c1e-9a4d-4e7b-8f21-6c0d5a9e1b34';
+const TEST_PULSE_CONFIG = loadPulseConfig({});
+
 export const TEST_ANDROID_APP_SIGNING_CERT_SHA256 =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -30,6 +33,7 @@ export function createTestAppWithOptions(options: ITestAppOptions = {}) {
       androidAppSigningCertSha256: TEST_ANDROID_APP_SIGNING_CERT_SHA256,
       ...verifyOverrides,
     },
+    pulse: TEST_PULSE_CONFIG,
   };
   const appOptions: IAppOptions = { logger: false };
   if (options.proofChecker !== undefined) {

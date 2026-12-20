@@ -37,6 +37,8 @@ services:
       HP_ANDROID_APP_SIGNING_CERT_SHA256: ${HP_ANDROID_APP_SIGNING_CERT_SHA256:-}
       HP_VERIFY_RATE_LIMIT_PER_MINUTE: ${HP_VERIFY_RATE_LIMIT_PER_MINUTE:-30}
       HP_ANSWER_MAX_BYTES: ${HP_ANSWER_MAX_BYTES:-2097152}
+      # Empty uses the image's built-in api/config/pulse.json; mount a private file and set this path to tune it
+      HP_PULSE_CONFIG_FILE: ${HP_PULSE_CONFIG_FILE:-}
       # Caddy is one proxy hop in front, so the api reads the phone's IP from X-Forwarded-For
       HP_TRUST_PROXY_HOPS: 1
     networks:

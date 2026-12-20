@@ -53,6 +53,7 @@ export function registerVerifyController(
             deviceModel: completion.logFacts.deviceModel,
             securityLevel: completion.logFacts.securityLevel,
             proofDetail: completion.proofDetail,
+            pulse: completion.pulse,
           },
           LOG_MESSAGE.VERIFY_FINISHED,
         );
