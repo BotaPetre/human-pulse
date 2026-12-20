@@ -1,4 +1,4 @@
-import { ANSWER_EVENT, PULSE_CHECK, PULSE_CHECK_RESULT } from '../../domain.ts';
+import { ANSWER_EVENT, PULSE_CHECK, PULSE_CHECK_RESULT } from './pulse.constants.ts';
 import type { IPulseCheckOutput, IPulseInput, ITiltPulseSettings } from './pulse.types.ts';
 import { analyzeTiltSeries } from './tilt-analysis.ts';
 import { eventTimestampMs } from './pulse-utils.ts';

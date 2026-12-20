@@ -1,4 +1,4 @@
-import { EXAM_PLATFORM_VALUES } from '../../domain.ts';
+import { EXAM_PLATFORM_VALUES } from '../../domain/exam.ts';
 import type { ExamPlatform } from '../../repositories/exam.repository.ts';
 
 export interface IExamBody {

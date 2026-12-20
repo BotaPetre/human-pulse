@@ -1,5 +1,5 @@
-import type { TiltDirection } from '../../domain.ts';
-import { TILT_DIRECTION } from '../../domain.ts';
+import type { TiltDirection } from '../../domain/exam.ts';
+import { TILT_DIRECTION } from '../../domain/exam.ts';
 import type { ISensorSeries } from './pulse.types.ts';
 
 export interface IQuaternion {

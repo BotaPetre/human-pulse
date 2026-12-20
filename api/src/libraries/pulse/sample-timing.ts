@@ -1,4 +1,4 @@
-import { PULSE_CHECK, PULSE_CHECK_RESULT, type PulseCheckResult } from '../../domain.ts';
+import { PULSE_CHECK, PULSE_CHECK_RESULT, type PulseCheckResult } from './pulse.constants.ts';
 import type {
   IPulseCheckOutput,
   IPulseInput,
@@ -6,8 +6,6 @@ import type {
   ISensorSeries,
 } from './pulse.types.ts';
 import { median, sampleIntervalsMs } from './pulse-utils.ts';
-
-const MIN_TIMING_SAMPLES = 5;
 
 /** Real sensors have characteristic cadences, so impossible rates and large gaps reduce confidence. */
 export function checkSampleTiming(
@@ -21,7 +19,7 @@ export function checkSampleTiming(
 
   // A handful of samples cannot establish either cadence or jitter, so it is insufficient evidence.
   const everySeriesHasEnoughSamples = seriesList.every(
-    (series) => series.timestampsMs.length >= MIN_TIMING_SAMPLES,
+    (series) => series.timestampsMs.length >= settings.minSamples,
   );
   if (!everySeriesHasEnoughSamples) {
     return noData();

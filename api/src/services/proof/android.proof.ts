@@ -1,12 +1,12 @@
 import { createPublicKey, verify as verifySignature } from 'node:crypto';
+import { API_ERROR } from '../../domain/api-error.ts';
 import {
-  API_ERROR,
   DEVICE_SECURITY_LEVEL,
   PROOF_FAILURE_REASON,
   PROOF_STATUS,
   VERIFIED_BOOT_STATE,
   type ProofFailureReason,
-} from '../../domain.ts';
+} from '../../domain/proof.ts';
 import type { IDeviceProofConfig } from '../../config.ts';
 import {
   inspectDeviceProof,

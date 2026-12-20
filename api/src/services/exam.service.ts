@@ -6,7 +6,7 @@ import {
   TILT_DIRECTION,
   TILT_DIRECTION_VALUES,
   type TiltDirection,
-} from '../domain.ts';
+} from '../domain/exam.ts';
 import type {
   ExamPlatform,
   ExamRepository,

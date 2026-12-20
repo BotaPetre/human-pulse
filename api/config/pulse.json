@@ -25,7 +25,8 @@
       "maxFlatDeg": 10,
       "minStartAngleDeg": 20,
       "stillWindowMs": 500,
-      "postBuzzSettleMs": 200
+      "postBuzzSettleMs": 200,
+      "earlyGraceMs": 2000
     },
     "buzz": {
       "weight": 25,
@@ -51,7 +52,8 @@
       "minIntervalMs": 2,
       "maxIntervalMs": 50,
       "minJitterRatio": 0.0001,
-      "maxJitterRatio": 0.5
+      "maxJitterRatio": 0.5,
+      "minSamples": 10
     }
   }
 }

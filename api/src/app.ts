@@ -6,8 +6,9 @@ import { registerPingController } from './api/health/ping.controller.ts';
 import { ExamRepository } from './repositories/exam.repository.ts';
 import { ExamService } from './services/exam.service.ts';
 import { AndroidProofChecker, type IProofChecker } from './services/proof/android.proof.ts';
+import { PulseService } from './services/pulse.service.ts';
 import { VerifyService } from './services/verify.service.ts';
-import type { IPulseConfig } from './services/pulse/pulse.types.ts';
+import type { IPulseConfig } from './libraries/pulse/index.ts';
 import { IpRateLimit } from './utils/ip-rate-limit.ts';
 
 // Builds the api: Fastify, the exam repository, service and rate limit, the routes and the
@@ -54,7 +55,8 @@ export function buildApp(config: IAppConfig, options: IAppOptions): FastifyInsta
   if (options.proofChecker !== undefined) {
     proofChecker = options.proofChecker;
   }
-  const verifyService = new VerifyService(examRepository, proofChecker, config.pulse);
+  const pulseService = new PulseService(config.pulse);
+  const verifyService = new VerifyService(examRepository, proofChecker, pulseService);
   const examRateLimit = new IpRateLimit(config.exam.rateLimitPerMinute, RATE_LIMIT_WINDOW_MS);
   const verifyRateLimit = new IpRateLimit(config.verify.rateLimitPerMinute, RATE_LIMIT_WINDOW_MS);
 

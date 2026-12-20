@@ -1,4 +1,4 @@
-import { PULSE_CHECK_RESULT } from '../../domain.ts';
+import { PULSE_CHECK_RESULT } from './pulse.constants.ts';
 import { checkBuzz } from './buzz.ts';
 import { checkFaceDown } from './face-down.ts';
 import { checkGyroAgreesWithTilt } from './gyro-agrees-with-tilt.ts';

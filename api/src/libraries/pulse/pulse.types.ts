@@ -1,4 +1,5 @@
-import type { ExamPlatform, PulseCheckName, PulseCheckResult, PulseMode } from '../../domain.ts';
+import type { ExamPlatform } from '../../domain/exam.ts';
+import type { PulseCheckName, PulseCheckResult, PulseMode } from './pulse.constants.ts';
 import type { IHumanTask } from '../../repositories/exam.repository.ts';
 
 export interface ISensorSeries {
@@ -69,6 +70,7 @@ export interface IFaceDownPulseSettings {
   minStartAngleDeg: number;
   stillWindowMs: number;
   postBuzzSettleMs: number;
+  earlyGraceMs: number;
 }
 
 export interface IBuzzPulseSettings {
@@ -96,6 +98,7 @@ export interface ISampleTimingPulseSettings {
   weight: number;
   minIntervalMs: number;
   maxIntervalMs: number;
+  minSamples: number;
   minJitterRatio: number;
   maxJitterRatio: number;
 }

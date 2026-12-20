@@ -1,12 +1,8 @@
-import {
-  ATTEMPT_REFUSAL_REASON,
-  type AttemptRefusalReason,
-  type ExamPlatform,
-  type PlacementOrientation,
-  type TiltDirection,
-} from '../domain.ts';
+import type { ExamPlatform, PlacementOrientation, TiltDirection } from '../domain/exam.ts';
+import { ATTEMPT_REFUSAL_REASON, type AttemptRefusalReason } from '../domain/verify.ts';
 
-export type { AttemptRefusalReason, ExamPlatform, TiltDirection } from '../domain.ts';
+export type { ExamPlatform, TiltDirection } from '../domain/exam.ts';
+export type { AttemptRefusalReason } from '../domain/verify.ts';
 
 export const EXAM_MAX_ATTEMPTS = 3;
 

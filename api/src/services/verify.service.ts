@@ -1,17 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
-import {
-  API_ERROR,
-  EXAM_PLATFORM,
-  PLACEMENT_ORIENTATION,
-  PROOF_STATUS,
-  PULSE_CHECK,
-  PULSE_CHECK_RESULT,
-  PULSE_MODE,
-  TILT_DIRECTION_VALUES,
-  VERDICT,
-  VERIFY_FAILURE_REASON,
-  type Verdict,
-} from '../domain.ts';
+import { API_ERROR } from '../domain/api-error.ts';
+import { EXAM_PLATFORM, PLACEMENT_ORIENTATION, TILT_DIRECTION_VALUES } from '../domain/exam.ts';
+import { PROOF_STATUS } from '../domain/proof.ts';
+import { VERDICT, VERIFY_FAILURE_REASON, type Verdict } from '../domain/verify.ts';
 import { HTTP_STATUS } from '../http-status.ts';
 import { Ajv } from 'ajv';
 import formatsPlugin from 'ajv-formats';
@@ -22,15 +13,14 @@ import {
   type IHumanTask,
 } from '../repositories/exam.repository.ts';
 import type { IProofChecker, IProofLogFacts } from './proof/android.proof.ts';
-import { calculatePulse } from './pulse/pulse.ts';
+import type { PulseService } from './pulse.service.ts';
+import { PULSE_CHECK, PULSE_CHECK_RESULT, PULSE_MODE } from '../libraries/pulse/index.ts';
 import type {
   IAnswerEvent,
-  IPulseCalculation,
-  IPulseConfig,
   IPulseLog,
   ISensorSeries,
   IVerifyAnswerSensors,
-} from './pulse/pulse.types.ts';
+} from '../libraries/pulse/index.ts';
 
 export interface IVerifyRequest {
   examGUID: string;
@@ -177,12 +167,12 @@ const validateAnswer = createAnswerValidator();
 export class VerifyService {
   private readonly repository: ExamRepository;
   private readonly proofChecker: IProofChecker;
-  private readonly pulseConfig: IPulseConfig;
+  private readonly pulseService: PulseService;
 
-  constructor(repository: ExamRepository, proofChecker: IProofChecker, pulseConfig: IPulseConfig) {
+  constructor(repository: ExamRepository, proofChecker: IProofChecker, pulseService: PulseService) {
     this.repository = repository;
     this.proofChecker = proofChecker;
-    this.pulseConfig = pulseConfig;
+    this.pulseService = pulseService;
   }
 
   /**
@@ -276,17 +266,16 @@ export class VerifyService {
       );
     }
 
-    const pulseCalculation = calculatePulse(
+    const pulse = this.pulseService.evaluate(
       { humanTask: exam.humanTask, sensors: answer.sensors, events: answer.events },
-      this.pulseConfig.checks,
+      exam.platform,
     );
-    const pulse = buildPulseLog(this.pulseConfig, exam, pulseCalculation);
-    if (this.pulseConfig.mode === PULSE_MODE.ENFORCE && pulse.value < pulse.passMark) {
+    if (pulse.mode === PULSE_MODE.ENFORCE && pulse.value < pulse.passMark) {
       return this.completion(
         exam,
         attempt,
         VERDICT.FAIL,
-        pulseFailureReasons(pulseCalculation),
+        pulseFailureReasons(pulse),
         proofResult,
         pulse,
       );
@@ -348,30 +337,6 @@ function createAnswerValidator() {
   formatsPlugin.default(ajv);
 
   return ajv.compile(answerSchema);
-}
-
-/** Platform pass marks keep one deployment free to tune phones differently while retaining a safe default. */
-function passMarkForPlatform(config: IPulseConfig, exam: IExam): number {
-  const platformPassMark = config.passMark.byPlatform[exam.platform];
-  if (platformPassMark !== undefined) {
-    return platformPassMark;
-  }
-
-  return config.passMark.default;
-}
-
-/** Internal logs may contain the real pulse and derived numbers, unlike the anti-oracle public failure response. */
-function buildPulseLog(
-  config: IPulseConfig,
-  exam: IExam,
-  calculation: IPulseCalculation,
-): IPulseLog {
-  return {
-    mode: config.mode,
-    value: calculation.value,
-    passMark: passMarkForPlatform(config, exam),
-    checks: calculation.checks,
-  };
 }
 
 /** Structural impossibilities mean tampering or an app bug, so they fail before pulse mode is considered. */
@@ -449,9 +414,9 @@ function answerStructureIsValid(
 }
 
 /** Coarse reasons expose only failed evidence; missing data earns no points without becoming an accusation. */
-function pulseFailureReasons(calculation: IPulseCalculation): string[] {
+function pulseFailureReasons(pulse: IPulseLog): string[] {
   const reasons: string[] = [];
-  for (const check of calculation.checks) {
+  for (const check of pulse.checks) {
     if (check.result !== PULSE_CHECK_RESULT.FAIL) {
       continue;
     }

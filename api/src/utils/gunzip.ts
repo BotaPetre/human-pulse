@@ -1,6 +1,6 @@
 import { Transform, type Readable, type TransformCallback } from 'node:stream';
 import { gunzip } from 'node:zlib';
-import { API_ERROR } from '../domain.ts';
+import { API_ERROR } from '../domain/api-error.ts';
 import { HTTP_STATUS } from '../http-status.ts';
 
 const COMPRESSED_ANSWER_TOO_LARGE_MESSAGE = 'compressed answer is too large';

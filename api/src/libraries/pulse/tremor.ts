@@ -3,7 +3,7 @@ import {
   PULSE_CHECK,
   PULSE_CHECK_RESULT,
   type PulseCheckResult,
-} from '../../domain.ts';
+} from './pulse.constants.ts';
 import type { IPulseCheckOutput, IPulseInput, ITremorPulseSettings } from './pulse.types.ts';
 import { eventTimestampMs, median, rootMeanSquare, sampleIntervalsMs } from './pulse-utils.ts';
 

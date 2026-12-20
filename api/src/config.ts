@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
-import { PULSE_MODE_VALUES } from './domain.ts';
-import type { IPulseConfig } from './services/pulse/pulse.types.ts';
+import { PULSE_MODE_VALUES } from './libraries/pulse/index.ts';
+import type { IPulseConfig } from './libraries/pulse/index.ts';
 import {
   readNonNegativeInteger,
   readPositiveInteger,
@@ -117,6 +117,7 @@ const pulseConfigSchema = {
             'minStartAngleDeg',
             'stillWindowMs',
             'postBuzzSettleMs',
+            'earlyGraceMs',
           ],
           additionalProperties: false,
           properties: {
@@ -126,6 +127,7 @@ const pulseConfigSchema = {
             minStartAngleDeg: positiveNumberSchema,
             stillWindowMs: positiveNumberSchema,
             postBuzzSettleMs: nonNegativeNumberSchema,
+            earlyGraceMs: nonNegativeNumberSchema,
           },
         },
         buzz: {
@@ -173,6 +175,7 @@ const pulseConfigSchema = {
             'weight',
             'minIntervalMs',
             'maxIntervalMs',
+            'minSamples',
             'minJitterRatio',
             'maxJitterRatio',
           ],
@@ -181,6 +184,7 @@ const pulseConfigSchema = {
             weight: weightSchema,
             minIntervalMs: positiveNumberSchema,
             maxIntervalMs: positiveNumberSchema,
+            minSamples: { type: 'integer', minimum: 5 },
             minJitterRatio: nonNegativeNumberSchema,
             maxJitterRatio: nonNegativeNumberSchema,
           },
@@ -323,6 +327,9 @@ function validatePulseRanges(config: IPulseConfig): void {
   }
   if (config.checks.sampleTiming.minJitterRatio > config.checks.sampleTiming.maxJitterRatio) {
     invalidRanges.push('sample jitter');
+  }
+  if (config.checks.faceDown.maxFlatDeg >= config.checks.faceDown.minStartAngleDeg) {
+    invalidRanges.push('face-down angle');
   }
 
   if (invalidRanges.length > 0) {

@@ -3,7 +3,7 @@ import {
   PULSE_CHECK,
   PULSE_CHECK_RESULT,
   type PulseCheckResult,
-} from '../../domain.ts';
+} from './pulse.constants.ts';
 import type {
   IBuzzPulseSettings,
   IPulseCheckOutput,

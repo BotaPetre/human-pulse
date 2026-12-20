@@ -5,7 +5,7 @@ import type { IProofChecker } from '../src/services/proof/android.proof.ts';
 
 export const VALID_CUSTOMER_REQUEST_GUID = '3f2b8c1e-9a4d-4e7b-8f21-6c0d5a9e1b34';
 const TEST_PULSE_CONFIG = loadPulseConfig({});
-// Step 6 tests use intentionally tiny answers, so shadow mode keeps them focused on proof behavior.
+// Tiny answers cannot pass pulse, so shadow mode keeps these proof tests focused on their own behavior.
 TEST_PULSE_CONFIG.mode = 'shadow';
 
 export const TEST_ANDROID_APP_SIGNING_CERT_SHA256 =
