@@ -17,6 +17,7 @@ export interface ITestAppOptions {
   trustProxyHops?: number;
   bodyLimitBytes?: number;
   proofChecker?: IProofChecker;
+  pulse?: IAppConfig['pulse'] | undefined;
 }
 
 /** Tests need small limits and no log noise; this builds the real app with those settings. */
@@ -35,7 +36,7 @@ export function createTestAppWithOptions(options: ITestAppOptions = {}) {
       androidAppSigningCertSha256: TEST_ANDROID_APP_SIGNING_CERT_SHA256,
       ...verifyOverrides,
     },
-    pulse: TEST_PULSE_CONFIG,
+    pulse: pulseConfig(options),
   };
   const appOptions: IAppOptions = { logger: false };
   if (options.proofChecker !== undefined) {
@@ -43,6 +44,15 @@ export function createTestAppWithOptions(options: ITestAppOptions = {}) {
   }
 
   return buildApp(config, appOptions);
+}
+
+/** Tests can override the mode while retaining the validated default thresholds. */
+function pulseConfig(options: ITestAppOptions): IAppConfig['pulse'] {
+  if (options.pulse !== undefined) {
+    return options.pulse;
+  }
+
+  return TEST_PULSE_CONFIG;
 }
 
 /** Exam tests created before verify still only need exam overrides and a proxy hop count. */
