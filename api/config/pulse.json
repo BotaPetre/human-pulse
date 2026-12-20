@@ -1,5 +1,5 @@
 {
-  "mode": "shadow",
+  "mode": "enforce",
   "passMark": {
     "default": 60,
     "byPlatform": {

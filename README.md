@@ -124,11 +124,11 @@ The answer events used by these checks are `tiltPromptShown`, `placePromptShown`
 Unknown event names are allowed and ignored, so later signals can add events without changing old ones.
 
 All pulse thresholds live in `api/config/pulse.json`. The file is validated at startup, unknown
-fields are rejected, and check weights must total exactly 100. `mode` is `shadow` by default: the
-pulse is calculated, logged and returned on pass, but does not decide the verdict. In `enforce` mode,
-`passMark` decides the verdict; `passMark.byPlatform` falls back to `passMark.default` when a
-platform is missing. Set `HP_PULSE_CONFIG_FILE` to use a private tuned file. In Compose, mount that
-file into the api container and set the variable to its container path.
+fields are rejected, and check weights must total exactly 100. `mode` is `enforce` by default:
+`passMark` decides the verdict. In `shadow` mode, the pulse is calculated, logged and returned on
+pass, but does not decide the verdict. `passMark.byPlatform` falls back to `passMark.default` when
+a platform is missing. Set `HP_PULSE_CONFIG_FILE` to use a private tuned file. In Compose, mount
+that file into the api container and set the variable to its container path.
 
 When we add a signal, old apps receive a lower pulse and must update. The api logs which checks ran
 on each attempt. Every public path starts with `/v1/`. `/ping` stays internal.
