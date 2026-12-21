@@ -1,26 +1,25 @@
 import { isDeepStrictEqual } from 'node:util';
 import { API_ERROR } from '../domain/api-error.ts';
-import { EXAM_PLATFORM, PLACEMENT_ORIENTATION, TILT_DIRECTION_VALUES } from '../domain/exam.ts';
+import { EXAM_PLATFORM } from '../domain/exam.ts';
 import { PROOF_STATUS } from '../domain/proof.ts';
 import { VERDICT, VERIFY_FAILURE_REASON, type Verdict } from '../domain/verify.ts';
 import { HTTP_STATUS } from '../http-status.ts';
-import { Ajv } from 'ajv';
-import formatsPlugin from 'ajv-formats';
+import {
+  PULSE_CHECK,
+  PULSE_CHECK_RESULT,
+  PULSE_MODE,
+  type IPulseLog,
+} from '../libraries/pulse/index.ts';
 import {
   EXAM_MAX_ATTEMPTS,
   type ExamRepository,
   type IExam,
-  type IHumanTask,
 } from '../repositories/exam.repository.ts';
 import type { IProofChecker, IProofLogFacts } from './proof/android.proof.ts';
 import type { PulseService } from './pulse.service.ts';
-import { PULSE_CHECK, PULSE_CHECK_RESULT, PULSE_MODE } from '../libraries/pulse/index.ts';
-import type {
-  IAnswerEvent,
-  IPulseLog,
-  ISensorSeries,
-  IVerifyAnswerSensors,
-} from '../libraries/pulse/index.ts';
+import { isAnswerStructureValid, parseVerifyAnswer, type IVerifyAnswer } from './verify-answer.ts';
+
+export type { IVerifyAnswer };
 
 export interface IVerifyRequest {
   examGUID: string;
@@ -46,18 +45,6 @@ export interface IVerifyCompletion {
   pulse: IPulseLog | undefined;
 }
 
-export interface IVerifyAnswer {
-  examGUID: string;
-  humanTask: IHumanTask;
-  sensors: IVerifyAnswerSensors;
-  events: IAnswerEvent[];
-}
-
-interface IAnswerStructureInspection {
-  valid: boolean;
-  recordingSpanMs: number;
-}
-
 /**
  * Carries the public status and error code separately, so sensor data or proof details never leak
  * into a response by accident.
@@ -74,91 +61,6 @@ export class VerifyHttpError extends Error {
     this.detail = detail;
   }
 }
-
-// A 30 s run at a fast 100 Hz sensor rate has 3000 values per channel; this leaves some headroom.
-const SENSOR_LIST_MAX_ITEMS = 4096;
-const EVENT_LIST_MAX_ITEMS = 1024;
-const EVENT_NAME_MAX_LENGTH = 64;
-const BUZZ_PATTERN_MAX_ITEMS = 32;
-
-const sensorListSchema = {
-  type: 'array',
-  items: { type: 'number' },
-  maxItems: SENSOR_LIST_MAX_ITEMS,
-} as const;
-
-const sensorSeriesSchema = {
-  type: 'object',
-  required: ['timestampsMs', 'x', 'y', 'z'],
-  additionalProperties: false,
-  properties: {
-    timestampsMs: sensorListSchema,
-    x: sensorListSchema,
-    y: sensorListSchema,
-    z: sensorListSchema,
-  },
-} as const;
-
-const humanTaskSchema = {
-  type: 'object',
-  required: [
-    'tiltDirection',
-    'tiltMinDeg',
-    'tiltHoldMs',
-    'placementOrientation',
-    'buzzPatternMs',
-    'maxRunMs',
-  ],
-  additionalProperties: false,
-  properties: {
-    tiltDirection: { type: 'string', enum: TILT_DIRECTION_VALUES },
-    tiltMinDeg: { type: 'number' },
-    tiltHoldMs: { type: 'number' },
-    placementOrientation: { type: 'string', enum: [PLACEMENT_ORIENTATION.FACE_DOWN] },
-    buzzPatternMs: {
-      type: 'array',
-      items: { type: 'number' },
-      maxItems: BUZZ_PATTERN_MAX_ITEMS,
-    },
-    maxRunMs: { type: 'number' },
-  },
-} as const;
-
-const answerSchema = {
-  type: 'object',
-  required: ['examGUID', 'humanTask', 'sensors', 'events'],
-  additionalProperties: false,
-  properties: {
-    examGUID: { type: 'string', format: 'uuid', maxLength: 36 },
-    humanTask: humanTaskSchema,
-    sensors: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        // Add a later sensor beside these four; its shape stays the same and never changes meaning.
-        accelerometer: sensorSeriesSchema,
-        gyroscope: sensorSeriesSchema,
-        gravity: sensorSeriesSchema,
-        rotationVector: sensorSeriesSchema,
-      },
-    },
-    events: {
-      type: 'array',
-      maxItems: EVENT_LIST_MAX_ITEMS,
-      items: {
-        type: 'object',
-        required: ['name', 'timestampMs'],
-        additionalProperties: false,
-        properties: {
-          name: { type: 'string', maxLength: EVENT_NAME_MAX_LENGTH },
-          timestampMs: { type: 'number' },
-        },
-      },
-    },
-  },
-} as const;
-
-const validateAnswer = createAnswerValidator();
 
 /**
  * Runs verification in the safety order the api promises: cheap exam state first, device proof before
@@ -240,7 +142,11 @@ export class VerifyService {
       );
     }
 
-    const answer = parseAnswer(request.answer);
+    const answer = parseVerifyAnswer(request.answer);
+    if (answer === undefined) {
+      throw new VerifyHttpError(HTTP_STATUS.BAD_REQUEST, API_ERROR.BAD_ANSWER);
+    }
+
     const answerMatchesExam =
       answer.examGUID === exam.examGUID && isDeepStrictEqual(answer.humanTask, exam.humanTask);
     if (!answerMatchesExam) {
@@ -254,8 +160,7 @@ export class VerifyService {
       );
     }
 
-    const structure = inspectAnswerStructure(answer);
-    if (!answerStructureIsValid(structure, exam, Date.now())) {
+    if (!isAnswerStructureValid(answer, exam, Date.now())) {
       return this.completion(
         exam,
         attempt,
@@ -313,104 +218,6 @@ export class VerifyService {
       pulse,
     };
   }
-}
-
-/** Parses and validates the answer only after the chip signature has already protected its bytes. */
-function parseAnswer(answer: string): IVerifyAnswer {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(answer);
-  } catch {
-    throw new VerifyHttpError(HTTP_STATUS.BAD_REQUEST, API_ERROR.BAD_ANSWER);
-  }
-
-  if (!validateAnswer(parsed)) {
-    throw new VerifyHttpError(HTTP_STATUS.BAD_REQUEST, API_ERROR.BAD_ANSWER);
-  }
-
-  return parsed as IVerifyAnswer;
-}
-
-/** Uses Fastify's Ajv behavior for the inner JSON text: no coercion, no removal, no unknown fields. */
-function createAnswerValidator() {
-  const ajv = new Ajv({ removeAdditional: false, coerceTypes: false });
-  formatsPlugin.default(ajv);
-
-  return ajv.compile(answerSchema);
-}
-
-/** Structural impossibilities mean tampering or an app bug, so they fail before pulse mode is considered. */
-function inspectAnswerStructure(answer: IVerifyAnswer): IAnswerStructureInspection {
-  let valid = true;
-  let recordingSpanMs = 0;
-  const sensorSeriesList = Object.values(answer.sensors);
-  for (const series of sensorSeriesList) {
-    if (series === undefined) {
-      continue;
-    }
-    if (!sensorSeriesLengthsMatch(series)) {
-      valid = false;
-    }
-
-    let previousTimestampMs: number | undefined;
-    for (const timestampMs of series.timestampsMs) {
-      if (timestampMs < 0) {
-        valid = false;
-      }
-      if (previousTimestampMs !== undefined && timestampMs <= previousTimestampMs) {
-        valid = false;
-      }
-      if (timestampMs > recordingSpanMs) {
-        recordingSpanMs = timestampMs;
-      }
-      previousTimestampMs = timestampMs;
-    }
-  }
-
-  for (const event of answer.events) {
-    if (event.timestampMs < 0) {
-      valid = false;
-    }
-    if (event.timestampMs > recordingSpanMs) {
-      recordingSpanMs = event.timestampMs;
-    }
-  }
-
-  return { valid, recordingSpanMs };
-}
-
-/** Parallel sensor arrays are indexed together, so unequal lengths make every later physical check meaningless. */
-function sensorSeriesLengthsMatch(series: ISensorSeries): boolean {
-  const timestampCount = series.timestampsMs.length;
-  return (
-    series.x.length === timestampCount &&
-    series.y.length === timestampCount &&
-    series.z.length === timestampCount
-  );
-}
-
-/** Server elapsed time bounds what a phone could have recorded between exam creation and verification. */
-function answerStructureIsValid(
-  inspection: IAnswerStructureInspection,
-  exam: IExam,
-  nowMs: number,
-): boolean {
-  if (!inspection.valid) {
-    return false;
-  }
-  if (inspection.recordingSpanMs > exam.humanTask.maxRunMs) {
-    return false;
-  }
-
-  const serverElapsedMs = nowMs - exam.createdAt;
-  if (serverElapsedMs < inspection.recordingSpanMs) {
-    return false;
-  }
-
-  const buzzDurationMs = exam.humanTask.buzzPatternMs.reduce((sum, ms) => sum + ms, 0);
-  const minimumTaskMs = exam.humanTask.tiltHoldMs + buzzDurationMs;
-
-  return serverElapsedMs >= minimumTaskMs;
 }
 
 /** Coarse reasons expose only failed evidence; missing data earns no points without becoming an accusation. */
