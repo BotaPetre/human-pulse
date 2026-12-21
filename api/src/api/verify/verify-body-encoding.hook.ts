@@ -1,5 +1,5 @@
 import type { FastifyRequest, preParsingHookHandler } from 'fastify';
-import { API_ERROR } from '../../domain.ts';
+import { API_ERROR } from '../../domain/api-error.ts';
 import { ERROR_MESSAGE } from '../../error-messages.ts';
 import { HTTP_STATUS } from '../../http-status.ts';
 import { GunzipError, gunzipPayload } from '../../utils/gunzip.ts';

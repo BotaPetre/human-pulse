@@ -3,7 +3,10 @@ import { generateKeyPairSync, sign as signBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import type { FastifyInstance } from 'fastify';
+import type { IAppConfig } from '../src/app.ts';
+import { loadPulseConfig } from '../src/config.ts';
 import type { IDeviceProofFacts } from '../src/internal/android-device-proof.bridge.ts';
+import type { IHumanTask } from '../src/repositories/exam.repository.ts';
 import {
   AndroidProofChecker,
   type DeviceProofInspector,
@@ -14,6 +17,7 @@ import {
   TEST_ANDROID_APP_SIGNING_CERT_SHA256,
   VALID_CUSTOMER_REQUEST_GUID,
 } from './helpers.ts';
+import { createSyntheticRun, syntheticAnswerBody } from './pulse-fixtures.ts';
 
 const START_MS = 1_800_000_000_000;
 const BODY_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -62,6 +66,7 @@ function createVerifyApp(
   inspector: DeviceProofInspector,
   verifyOverrides: { rateLimitPerMinute?: number; answerMaxBytes?: number } = {},
   bodyLimitBytes = BODY_LIMIT_BYTES,
+  pulse?: IAppConfig['pulse'],
 ) {
   const proofChecker = new AndroidProofChecker(
     { url: 'http://127.0.0.1:8788', timeoutMs: 100 },
@@ -73,6 +78,7 @@ function createVerifyApp(
     proofChecker,
     verify: verifyOverrides,
     bodyLimitBytes,
+    pulse,
   });
 }
 
@@ -83,6 +89,7 @@ async function createExam(app: FastifyInstance, platform: 'android' | 'ios' | 'w
     lib: 'android/test',
   });
   assert.equal(response.statusCode, 200);
+  mock.timers.tick(3_000);
 
   return response.json();
 }
@@ -93,16 +100,16 @@ function answerText(exam: { examGUID: string; humanTask: unknown }): string {
     humanTask: exam.humanTask,
     sensors: {
       accelerometer: {
-        timestampsMs: [0, 20, 40],
-        x: [0.1, 0.2, 0.3],
-        y: [1.1, 1.2, 1.3],
-        z: [9.7, 9.8, 9.9],
+        timestampsMs: [0, 20, 41, 63, 83, 104, 126, 146, 167, 189],
+        x: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+        y: [1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0],
+        z: [9.7, 9.8, 9.9, 10.0, 10.1, 10.2, 10.3, 10.4, 10.5, 10.6],
       },
       gyroscope: {
-        timestampsMs: [0, 20, 40],
-        x: [0.01, 0.02, 0.03],
-        y: [0.01, 0.02, 0.03],
-        z: [0.01, 0.02, 0.03],
+        timestampsMs: [0, 20, 41, 63, 83, 104, 126, 146, 167, 189],
+        x: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1],
+        y: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1],
+        z: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1],
       },
     },
     events: [
@@ -152,6 +159,52 @@ function postVerifyGzip(app: FastifyInstance, body: unknown, remoteAddress = '20
   });
 }
 
+type SyntheticAnswerObject = ReturnType<typeof syntheticAnswerBody>;
+
+/** Integration answers use the same synthetic physical evidence as the pure pulse tests. */
+function syntheticAnswerText(
+  exam: { examGUID: string; humanTask: IHumanTask },
+  kind: 'human' | 'robot',
+  mutate?: (answer: SyntheticAnswerObject) => void,
+): string {
+  const run = createSyntheticRun(exam.humanTask, kind);
+  const answer = syntheticAnswerBody(exam, run);
+  if (mutate !== undefined) {
+    mutate(answer);
+  }
+
+  return JSON.stringify(answer);
+}
+
+/** Mutation helpers fail fast if the generated answer shape changes. */
+function accelerometerOf(answer: SyntheticAnswerObject) {
+  const accelerometer = answer.sensors.accelerometer;
+  if (accelerometer === undefined) {
+    assert.fail('accelerometer missing');
+  }
+
+  return accelerometer;
+}
+
+/** Flat sensor values are deliberate failing evidence, not missing evidence. */
+function flattenAccelerometer(answer: SyntheticAnswerObject): void {
+  const accelerometer = accelerometerOf(answer);
+  accelerometer.x.fill(0);
+  accelerometer.y.fill(0);
+  accelerometer.z.fill(-9.8);
+}
+
+/** The exact byte string is signed after all mutations, so proof verification still passes. */
+function signedSyntheticVerifyBody(
+  exam: { examGUID: string; humanTask: IHumanTask },
+  kind: 'human' | 'robot',
+  mutate?: (answer: SyntheticAnswerObject) => void,
+) {
+  const answer = syntheticAnswerText(exam, kind, mutate);
+
+  return verifyBody(exam, answer);
+}
+
 describe('POST /v1/verify-exam', () => {
   it('passes a correctly signed plain answer', async () => {
     const app = createVerifyApp(genuineInspector());
@@ -163,10 +216,191 @@ describe('POST /v1/verify-exam', () => {
     assert.equal(response.statusCode, 200);
     assert.deepEqual(response.json(), {
       verdict: 'pass',
+      humanPulse: 10,
       attempt: 1,
       attemptsLeft: 2,
       reasons: [],
     });
+    await app.close();
+  });
+
+  it('passes enforce mode with humanPulse 100 for a complete human-like answer', async () => {
+    const app = createVerifyApp(genuineInspector(), {}, BODY_LIMIT_BYTES, loadPulseConfig({}));
+    const exam = await createExam(app);
+    mock.timers.tick(10_000);
+
+    const response = await postVerify(app, signedSyntheticVerifyBody(exam, 'human'));
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), {
+      verdict: 'pass',
+      humanPulse: 100,
+      attempt: 1,
+      attemptsLeft: 2,
+      reasons: [],
+    });
+    await app.close();
+  });
+
+  it('fails enforce mode with humanPulse 0 and coarse reasons for a robot-like answer', async () => {
+    const app = createVerifyApp(genuineInspector(), {}, BODY_LIMIT_BYTES, loadPulseConfig({}));
+    const exam = await createExam(app);
+    mock.timers.tick(10_000);
+
+    const response = await postVerify(app, signedSyntheticVerifyBody(exam, 'robot'));
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), {
+      verdict: 'fail',
+      humanPulse: 0,
+      attempt: 1,
+      attemptsLeft: 2,
+      reasons: ['motion-not-human'],
+    });
+    await app.close();
+  });
+
+  it('returns the real robot-like pulse in shadow mode without enforcing it', async () => {
+    const pulse = loadPulseConfig({});
+    pulse.mode = 'shadow';
+    const app = createVerifyApp(genuineInspector(), {}, BODY_LIMIT_BYTES, pulse);
+    const exam = await createExam(app);
+    mock.timers.tick(10_000);
+
+    const response = await postVerify(app, signedSyntheticVerifyBody(exam, 'robot'));
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), {
+      verdict: 'pass',
+      humanPulse: 50,
+      attempt: 1,
+      attemptsLeft: 2,
+      reasons: [],
+    });
+    await app.close();
+  });
+
+  it('reports face-down and generic motion reasons without exposing check facts', async () => {
+    const app = createVerifyApp(genuineInspector(), {}, BODY_LIMIT_BYTES, loadPulseConfig({}));
+    const exam = await createExam(app);
+    mock.timers.tick(10_000);
+    const body = signedSyntheticVerifyBody(exam, 'robot', (answer) => {
+      const gravity = answer.sensors.gravity;
+      if (gravity === undefined) {
+        assert.fail('gravity missing');
+      }
+      gravity.x.fill(0);
+      gravity.y.fill(0);
+      gravity.z.fill(9.8);
+    });
+
+    const response = await postVerify(app, body);
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().verdict, 'fail');
+    assert.equal(response.json().humanPulse, 0);
+    assert.deepEqual(response.json().reasons, ['not-placed-face-down', 'motion-not-human']);
+    await app.close();
+  });
+
+  it('reports tilt-not-done when the requested tilt evidence fails', async () => {
+    const app = createVerifyApp(genuineInspector(), {}, BODY_LIMIT_BYTES, loadPulseConfig({}));
+    const exam = await createExam(app);
+    mock.timers.tick(10_000);
+    const body = signedSyntheticVerifyBody(exam, 'human', (answer) => {
+      const rotationVector = answer.sensors.rotationVector;
+      if (rotationVector === undefined) {
+        assert.fail('rotation vector missing');
+      }
+      rotationVector.x.fill(0);
+      rotationVector.y.fill(0);
+      rotationVector.z.fill(0);
+      flattenAccelerometer(answer);
+    });
+
+    const response = await postVerify(app, body);
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().verdict, 'fail');
+    assert.equal(response.json().humanPulse, 0);
+    assert.deepEqual(response.json().reasons, ['tilt-not-done', 'motion-not-human']);
+    await app.close();
+  });
+
+  it('fails structurally impossible answers with answer-invalid before pulse mode applies', async () => {
+    const app = createVerifyApp(genuineInspector(), {}, BODY_LIMIT_BYTES, loadPulseConfig({}));
+    const mutations: {
+      name: string;
+      extraTickMs: number;
+      mutate: (answer: SyntheticAnswerObject) => void;
+    }[] = [
+      {
+        name: 'mismatched sensor lengths',
+        extraTickMs: 10_000,
+        mutate: (answer) => {
+          accelerometerOf(answer).x.pop();
+        },
+      },
+      {
+        name: 'non-increasing sensor timestamps',
+        extraTickMs: 10_000,
+        mutate: (answer) => {
+          const accelerometer = accelerometerOf(answer);
+          const firstTimestampMs = accelerometer.timestampsMs[0];
+          if (firstTimestampMs === undefined) {
+            assert.fail('timestamp missing');
+          }
+          accelerometer.timestampsMs[1] = firstTimestampMs;
+        },
+      },
+      {
+        name: 'negative sensor timestamps',
+        extraTickMs: 10_000,
+        mutate: (answer) => {
+          accelerometerOf(answer).timestampsMs[0] = -1;
+        },
+      },
+      {
+        name: 'negative event timestamps',
+        extraTickMs: 10_000,
+        mutate: (answer) => {
+          const event = answer.events[0];
+          if (event === undefined) {
+            assert.fail('event missing');
+          }
+          event.timestampMs = -1;
+        },
+      },
+      {
+        name: 'recording longer than maxRunMs',
+        extraTickMs: 30_000,
+        mutate: (answer) => {
+          const accelerometer = accelerometerOf(answer);
+          accelerometer.timestampsMs.push(answer.humanTask.maxRunMs + 1);
+          accelerometer.x.push(0);
+          accelerometer.y.push(0);
+          accelerometer.z.push(-9.8);
+        },
+      },
+      {
+        name: 'recording longer than server elapsed time',
+        extraTickMs: 0,
+        mutate: () => {},
+      },
+    ];
+
+    for (const mutation of mutations) {
+      const exam = await createExam(app);
+      mock.timers.tick(mutation.extraTickMs);
+      const body = signedSyntheticVerifyBody(exam, 'human', mutation.mutate);
+
+      const response = await postVerify(app, body);
+
+      assert.equal(response.statusCode, 200, mutation.name);
+      assert.equal(response.json().verdict, 'fail', mutation.name);
+      assert.equal(response.json().humanPulse, 0, mutation.name);
+      assert.deepEqual(response.json().reasons, ['answer-invalid'], mutation.name);
+    }
     await app.close();
   });
 

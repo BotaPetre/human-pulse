@@ -1,7 +1,12 @@
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { IExamConfig } from '../config.ts';
 import { ERROR_MESSAGE } from '../error-messages.ts';
-import { PLACEMENT_ORIENTATION, TILT_DIRECTION, TILT_DIRECTION_VALUES } from '../domain.ts';
+import {
+  PLACEMENT_ORIENTATION,
+  TILT_DIRECTION,
+  TILT_DIRECTION_VALUES,
+  type TiltDirection,
+} from '../domain/exam.ts';
 import type {
   ExamPlatform,
   ExamRepository,
@@ -75,8 +80,12 @@ export class ExamService {
  * vibration recording in advance.
  */
 function createHumanTask(): IHumanTask {
-  const tiltDirection =
-    TILT_DIRECTION_VALUES[randomInt(TILT_DIRECTION_VALUES.length)] ?? TILT_DIRECTION.LEFT;
+  const tiltDirectionIndex = randomInt(TILT_DIRECTION_VALUES.length);
+  let tiltDirection: TiltDirection = TILT_DIRECTION.LEFT;
+  const randomTiltDirection = TILT_DIRECTION_VALUES[tiltDirectionIndex];
+  if (randomTiltDirection !== undefined) {
+    tiltDirection = randomTiltDirection;
+  }
 
   return {
     tiltDirection,

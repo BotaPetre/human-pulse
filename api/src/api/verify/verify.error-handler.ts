@@ -1,5 +1,5 @@
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { API_ERROR } from '../../domain.ts';
+import { API_ERROR } from '../../domain/api-error.ts';
 import { HTTP_STATUS } from '../../http-status.ts';
 import { LOG_MESSAGE } from '../../log-messages.ts';
 import { VerifyHttpError } from '../../services/verify.service.ts';

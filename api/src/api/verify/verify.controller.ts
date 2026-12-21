@@ -1,4 +1,4 @@
-import { API_ERROR } from '../../domain.ts';
+import { API_ERROR } from '../../domain/api-error.ts';
 import { HTTP_STATUS } from '../../http-status.ts';
 import { LOG_MESSAGE } from '../../log-messages.ts';
 import type { FastifyInstance } from 'fastify';
@@ -53,6 +53,7 @@ export function registerVerifyController(
             deviceModel: completion.logFacts.deviceModel,
             securityLevel: completion.logFacts.securityLevel,
             proofDetail: completion.proofDetail,
+            pulse: completion.pulse,
           },
           LOG_MESSAGE.VERIFY_FINISHED,
         );

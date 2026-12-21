@@ -5,6 +5,7 @@ import {
   loadDeviceProofConfig,
   loadExamConfig,
   loadServerConfig,
+  loadPulseConfig,
   loadVerifyConfig,
 } from './config.ts';
 
@@ -20,8 +21,9 @@ async function start(): Promise<void> {
   const exam = loadExamConfig(process.env);
   const deviceProof = loadDeviceProofConfig(process.env);
   const verify = loadVerifyConfig(process.env);
+  const pulse = loadPulseConfig(process.env);
 
-  const app = buildApp({ server, exam, deviceProof, verify }, { logger: true });
+  const app = buildApp({ server, exam, deviceProof, verify, pulse }, { logger: true });
 
   closeOnShutdownSignal(app);
 

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { API_ERROR } from '../../domain.ts';
+import { API_ERROR } from '../../domain/api-error.ts';
 import { HTTP_STATUS } from '../../http-status.ts';
 import { LOG_MESSAGE } from '../../log-messages.ts';
 import { EXAM_MAX_ATTEMPTS } from '../../repositories/exam.repository.ts';

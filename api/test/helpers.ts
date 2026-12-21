@@ -1,8 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { buildApp, type IAppConfig, type IAppOptions } from '../src/app.ts';
+import { loadPulseConfig } from '../src/config.ts';
 import type { IProofChecker } from '../src/services/proof/android.proof.ts';
 
 export const VALID_CUSTOMER_REQUEST_GUID = '3f2b8c1e-9a4d-4e7b-8f21-6c0d5a9e1b34';
+const TEST_PULSE_CONFIG = loadPulseConfig({});
+// Tiny answers cannot pass pulse, so shadow mode keeps these proof tests focused on their own behavior.
+TEST_PULSE_CONFIG.mode = 'shadow';
+
 export const TEST_ANDROID_APP_SIGNING_CERT_SHA256 =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -12,6 +17,7 @@ export interface ITestAppOptions {
   trustProxyHops?: number;
   bodyLimitBytes?: number;
   proofChecker?: IProofChecker;
+  pulse?: IAppConfig['pulse'] | undefined;
 }
 
 /** Tests need small limits and no log noise; this builds the real app with those settings. */
@@ -30,6 +36,7 @@ export function createTestAppWithOptions(options: ITestAppOptions = {}) {
       androidAppSigningCertSha256: TEST_ANDROID_APP_SIGNING_CERT_SHA256,
       ...verifyOverrides,
     },
+    pulse: pulseConfig(options),
   };
   const appOptions: IAppOptions = { logger: false };
   if (options.proofChecker !== undefined) {
@@ -37,6 +44,15 @@ export function createTestAppWithOptions(options: ITestAppOptions = {}) {
   }
 
   return buildApp(config, appOptions);
+}
+
+/** Tests can override the mode while retaining the validated default thresholds. */
+function pulseConfig(options: ITestAppOptions): IAppConfig['pulse'] {
+  if (options.pulse !== undefined) {
+    return options.pulse;
+  }
+
+  return TEST_PULSE_CONFIG;
 }
 
 /** Exam tests created before verify still only need exam overrides and a proxy hop count. */

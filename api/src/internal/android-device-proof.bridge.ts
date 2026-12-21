@@ -4,7 +4,8 @@
  */
 import type { IDeviceProofConfig } from '../config.ts';
 import { ERROR_MESSAGE } from '../error-messages.ts';
-import { API_ERROR, type DeviceSecurityLevel, type VerifiedBootState } from '../domain.ts';
+import { API_ERROR } from '../domain/api-error.ts';
+import type { DeviceSecurityLevel, VerifiedBootState } from '../domain/proof.ts';
 
 export interface IDeviceProofApp {
   name: string;
